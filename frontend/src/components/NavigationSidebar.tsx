@@ -1,25 +1,25 @@
 'use client';
 
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import {
-  LayoutDashboard,
+  MessageSquareText,
   Database,
-  Code2,
-  Clock,
-  Settings,
-  BarChart3,
   Sun,
   Moon,
-  FileSpreadsheet,
+  KeyRound,
+  Check,
+  X,
 } from 'lucide-react';
 import { DatasetSummary } from '@/types';
+import { ACCESS_KEY_STORAGE_KEY } from '@/lib/api';
 
-export type TabType = 'overview' | 'data' | 'sql' | 'history' | 'settings';
+export type TabType = 'overview' | 'data';
 
 interface NavigationSidebarProps {
   activeTab: TabType;
   onTabChange: (tab: TabType) => void;
   dataset: DatasetSummary | null;
+  authRequired?: boolean;
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
 }
@@ -28,32 +28,66 @@ export const NavigationSidebar: React.FC<NavigationSidebarProps> = ({
   activeTab,
   onTabChange,
   dataset,
+  authRequired = false,
   theme,
   onToggleTheme,
 }) => {
-  const navItems = [
-    { id: 'overview' as TabType, label: 'Overview', icon: LayoutDashboard },
-    { id: 'data' as TabType, label: 'Data', icon: Database },
-    { id: 'sql' as TabType, label: 'SQL Workspace', icon: Code2 },
-    { id: 'history' as TabType, label: 'History', icon: Clock },
-    { id: 'settings' as TabType, label: 'Settings', icon: Settings },
+  const isLight = theme === 'light';
+  const loadedTables = dataset?.loaded_tables || [];
+  const totalRowsAllTables = loadedTables.reduce((acc, t) => acc + t.row_count, 0);
+  const suggestedRelCount = (dataset?.relationships || []).filter((r) => r.status === 'suggested').length;
+
+  const [showKeyBox, setShowKeyBox] = useState(false);
+  const [accessKey, setAccessKey] = useState('');
+  const [keySaved, setKeySaved] = useState(false);
+
+  useEffect(() => {
+    setAccessKey(localStorage.getItem(ACCESS_KEY_STORAGE_KEY) || '');
+  }, []);
+
+  const handleSaveKey = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = accessKey.trim();
+    if (trimmed) localStorage.setItem(ACCESS_KEY_STORAGE_KEY, trimmed);
+    else localStorage.removeItem(ACCESS_KEY_STORAGE_KEY);
+    setKeySaved(true);
+    setTimeout(() => {
+      setKeySaved(false);
+      setShowKeyBox(false);
+    }, 900);
+  };
+
+  const navItems: { id: TabType; label: string; icon: any }[] = [
+    { id: 'overview', label: 'Analysis', icon: MessageSquareText },
+    { id: 'data', label: 'Data & Joins', icon: Database },
   ];
 
   return (
-    <aside className="w-64 flex-shrink-0 h-screen bg-[#07112c] text-slate-300 flex flex-col justify-between select-none border-r border-[#15234d] z-30 transition-colors">
-      {/* Brand Header */}
+    <aside
+      className={`w-56 flex-shrink-0 h-screen flex flex-col justify-between select-none border-r transition-colors ${
+        isLight
+          ? 'bg-[#F3F2EE] border-[#E6E5E0] text-[#161614]'
+          : 'bg-[#121417] border-[#22252A] text-[#F2F2EF]'
+      }`}
+    >
+      {/* Brand + 2 Focused Views */}
       <div>
-        <div className="h-16 flex items-center gap-3 px-5 border-b border-[#15234d]">
-          <div className="w-8 h-8 rounded-lg bg-blue-600 flex items-center justify-center text-white shadow-md shadow-blue-500/30">
-            <BarChart3 className="w-4 h-4" />
-          </div>
-          <span className="font-semibold text-sm tracking-tight text-white">
-            Quick Analysis
+        <div
+          className={`h-14 flex items-center gap-2.5 px-4 border-b ${
+            isLight ? 'border-[#E6E5E0]' : 'border-[#22252A]'
+          }`}
+        >
+          <span
+            className={`w-5 h-5 rounded-sm flex items-center justify-center text-[11px] font-bold ${
+              isLight ? 'bg-[#161614] text-[#FAFAF8]' : 'bg-[#F2F2EF] text-[#0E0F11]'
+            }`}
+          >
+            Q
           </span>
+          <span className="font-semibold text-[14px] tracking-tight">Quick Analysis</span>
         </div>
 
-        {/* Navigation Items */}
-        <nav className="p-3 space-y-1.5 mt-2">
+        <nav className="p-3 space-y-1">
           {navItems.map((item) => {
             const Icon = item.icon;
             const isActive = activeTab === item.id;
@@ -61,64 +95,138 @@ export const NavigationSidebar: React.FC<NavigationSidebarProps> = ({
               <button
                 key={item.id}
                 onClick={() => onTabChange(item.id)}
-                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-medium transition-all ${
+                className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-[13px] transition-colors ${
                   isActive
-                    ? 'bg-blue-600/20 text-white font-semibold shadow-sm shadow-blue-500/10 border border-blue-500/30'
-                    : 'text-slate-400 hover:text-slate-200 hover:bg-[#0f1d47]/60'
+                    ? isLight
+                      ? 'bg-white text-[#161614] font-medium border border-[#E6E5E0]'
+                      : 'bg-[#1D2025] text-[#F2F2EF] font-medium border border-[#2C3038]'
+                    : isLight
+                    ? 'text-[#5C5B57] hover:text-[#161614] hover:bg-black/[0.03] border border-transparent'
+                    : 'text-[#8E9299] hover:text-[#F2F2EF] hover:bg-white/[0.04] border border-transparent'
                 }`}
               >
-                <Icon
-                  className={`w-4 h-4 ${
-                    isActive ? 'text-blue-400' : 'text-slate-400'
-                  }`}
-                />
-                <span>{item.label}</span>
+                <span className="flex items-center gap-2.5">
+                  <Icon
+                    className={`w-4 h-4 ${
+                      isActive ? (isLight ? 'text-[#1D4ED8]' : 'text-[#3B82F6]') : 'opacity-70'
+                    }`}
+                  />
+                  <span>{item.label}</span>
+                </span>
+
+                {item.id === 'data' && loadedTables.length > 0 && (
+                  <span className="flex items-center gap-1.5 text-[11px] tabular-nums">
+                    <span className="opacity-65">{loadedTables.length}</span>
+                    {suggestedRelCount > 0 && (
+                      <span
+                        className="w-1.5 h-1.5 rounded-full bg-[#C2410C]"
+                        title={`${suggestedRelCount} join suggestion(s) to review`}
+                      />
+                    )}
+                  </span>
+                )}
               </button>
             );
           })}
         </nav>
       </div>
 
-      {/* Bottom Area: Dataset indicator + Theme Toggle + User Avatar */}
-      <div className="p-4 border-t border-[#15234d] space-y-3">
-        {/* Dataset Mini Badge */}
+      {/* Quiet Footer */}
+      <div
+        className={`p-3 border-t space-y-2 ${
+          isLight ? 'border-[#E6E5E0]' : 'border-[#22252A]'
+        }`}
+      >
         {dataset && (
-          <div className="p-2.5 rounded-xl bg-[#0f1d47]/80 border border-[#1e306e] text-xs">
-            <div className="flex items-center gap-2 text-slate-200">
-              <FileSpreadsheet className="w-3.5 h-3.5 text-blue-400 flex-shrink-0" />
-              <span className="truncate font-medium text-[11px]" title={dataset.filename}>
-                {dataset.filename}
-              </span>
+          <div
+            className={`px-3 py-2 rounded-lg border text-[12px] ${
+              isLight
+                ? 'bg-[#FAFAF8] border-[#E6E5E0] text-[#5C5B57]'
+                : 'bg-[#16181B] border-[#26292E] text-[#A0A3A9]'
+            }`}
+          >
+            <div className={`font-medium truncate ${isLight ? 'text-[#161614]' : 'text-[#F2F2EF]'}`}>
+              {loadedTables.length > 1
+                ? `${loadedTables.length} tables loaded`
+                : dataset.table_name || dataset.filename}
             </div>
-            <div className="text-[10px] text-slate-400 mt-1 flex justify-between font-mono">
-              <span>{dataset.row_count.toLocaleString()} rows</span>
-              <span>{dataset.column_count} cols</span>
+            <div className="text-[11px] tabular-nums opacity-75 mt-0.5">
+              {(loadedTables.length > 1 ? totalRowsAllTables : dataset.row_count).toLocaleString()} rows
+              {loadedTables.length === 1 ? ` · ${dataset.column_count} cols` : ''}
             </div>
           </div>
         )}
 
-        {/* Theme switcher & User profile footer */}
-        <div className="flex items-center justify-between pt-1">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-full bg-[#182859] border border-[#233878] flex items-center justify-center text-xs font-semibold text-slate-200">
-              DA
+        {/* On-demand API Key Popover (replaces full Settings page) */}
+        {showKeyBox && (
+          <form
+            onSubmit={handleSaveKey}
+            className={`p-2.5 rounded-lg border space-y-2 ${
+              isLight ? 'bg-white border-[#E6E5E0]' : 'bg-[#16181B] border-[#26292E]'
+            }`}
+          >
+            <div className="flex items-center justify-between text-[11px] font-medium">
+              <span>API Access Key</span>
+              <button type="button" onClick={() => setShowKeyBox(false)} className="opacity-55 hover:opacity-100">
+                <X className="w-3 h-3" />
+              </button>
             </div>
-            <div className="text-left">
-              <p className="text-xs font-medium text-slate-200">Analyst</p>
-              <p className="text-[10px] text-emerald-400">DuckDB Ready</p>
-            </div>
-          </div>
+            <input
+              type="password"
+              value={accessKey}
+              onChange={(e) => setAccessKey(e.target.value)}
+              placeholder="X-API-Key..."
+              className={`w-full px-2 py-1 rounded border text-[12px] font-mono focus:outline-none ${
+                isLight
+                  ? 'bg-[#FAFAF8] border-[#E6E5E0] text-[#161614]'
+                  : 'bg-[#0E0F11] border-[#26292E] text-[#F2F2EF]'
+              }`}
+            />
+            <button
+              type="submit"
+              className={`w-full py-1 rounded text-[11px] font-medium flex items-center justify-center gap-1 ${
+                isLight ? 'bg-[#161614] text-[#FAFAF8]' : 'bg-[#F2F2EF] text-[#0E0F11]'
+              }`}
+            >
+              {keySaved ? (
+                <>
+                  <Check className="w-3 h-3" />
+                  <span>Saved</span>
+                </>
+              ) : (
+                <span>Save key</span>
+              )}
+            </button>
+          </form>
+        )}
+
+        <div className="flex items-center justify-between gap-1.5">
+          <button
+            type="button"
+            onClick={() => setShowKeyBox((v) => !v)}
+            className={`flex-1 flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-[12px] transition-colors ${
+              authRequired && !accessKey
+                ? 'border-[#C2410C]/50 text-[#C2410C] dark:text-[#FB923C] bg-[#C2410C]/10'
+                : isLight
+                ? 'border-[#E6E5E0] bg-white text-[#5C5B57] hover:text-[#161614]'
+                : 'border-[#26292E] bg-[#16181B] text-[#8E9299] hover:text-[#F2F2EF]'
+            }`}
+            title="Configure optional X-API-Key for protected deployments"
+          >
+            <KeyRound className="w-3.5 h-3.5" />
+            <span>{authRequired && !accessKey ? 'Key required' : 'API Key'}</span>
+          </button>
 
           <button
             onClick={onToggleTheme}
-            className="p-1.5 rounded-lg bg-[#0f1d47] hover:bg-[#182859] text-slate-400 hover:text-slate-100 transition border border-[#1e306e]"
-            title={theme === 'light' ? 'Switch to Dark Mode' : 'Switch to Light Mode'}
+            className={`p-2 rounded-lg border transition-colors ${
+              isLight
+                ? 'border-[#E6E5E0] bg-white text-[#5C5B57] hover:text-[#161614]'
+                : 'border-[#26292E] bg-[#16181B] text-[#8E9299] hover:text-[#F2F2EF]'
+            }`}
+            title={isLight ? 'Switch to dark mode' : 'Switch to light mode'}
           >
-            {theme === 'light' ? (
-              <Moon className="w-4 h-4" />
-            ) : (
-              <Sun className="w-4 h-4 text-amber-400" />
-            )}
+            {isLight ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
           </button>
         </div>
       </div>

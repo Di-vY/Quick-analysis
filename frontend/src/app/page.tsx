@@ -4,25 +4,24 @@ import React, { useState, useEffect, useRef } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
-  Send,
-  Sparkles,
-  Bot,
-  User,
+  ArrowUp,
+  ArrowRight,
   Paperclip,
   Code,
-  RotateCcw,
   Download,
   AlertCircle,
+  ChevronDown,
+  ChevronRight,
+  Layers,
+  Loader2,
+  Play,
 } from 'lucide-react';
 import { NavigationSidebar, TabType } from '@/components/NavigationSidebar';
 import { TopNav } from '@/components/TopNav';
 import { WelcomeCard } from '@/components/WelcomeCard';
-import { DataExplorerView } from '@/components/DataExplorerView';
-import { SqlWorkspaceView } from '@/components/SqlWorkspaceView';
-import { HistoryView } from '@/components/HistoryView';
-import { SettingsView } from '@/components/SettingsView';
+import { AutoBriefCard } from '@/components/AutoBriefCard';
+import { DataWorkspaceView } from '@/components/DataWorkspaceView';
 import { DataChart } from '@/components/DataChart';
-import { PreviewModal } from '@/components/PreviewModal';
 import { DatasetSummary, Message } from '@/types';
 import {
   uploadDataset,
@@ -31,25 +30,30 @@ import {
   checkBackendHealth,
   activateTable,
   deleteTable,
+  executeRawSql,
 } from '@/lib/api';
 import { exportMarkdownReport, exportPrintablePdfReport } from '@/lib/exportReport';
 
 export default function Home() {
   const [activeTab, setActiveTab] = useState<TabType>('overview');
+  const [dataSection, setDataSection] = useState<'tables' | 'joins'>('tables');
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
   const [dataset, setDataset] = useState<DatasetSummary | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
-  const [isPreviewOpen, setIsPreviewOpen] = useState(false);
   const [backendOnline, setBackendOnline] = useState<boolean | null>(null);
+  const [authRequired, setAuthRequired] = useState(false);
   const [expandedSqlId, setExpandedSqlId] = useState<string | null>(null);
+  const [expandedStepsId, setExpandedStepsId] = useState<string | null>(null);
+  const [inlineSqlMap, setInlineSqlMap] = useState<Record<string, string>>({});
+  const [inlineSqlError, setInlineSqlError] = useState<Record<string, string | null>>({});
+  const [runningSqlId, setRunningSqlId] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
-  // Initialize theme from system or preference
   useEffect(() => {
     const savedTheme = localStorage.getItem('app-theme') as 'light' | 'dark' | null;
     if (savedTheme) {
@@ -63,72 +67,18 @@ export default function Home() {
     localStorage.setItem('app-theme', nextTheme);
   };
 
-  const buildSuggestionsForDataset = (summary: DatasetSummary): string[] => {
-    if (summary.suggested_questions && summary.suggested_questions.length > 0) {
-      return summary.suggested_questions;
-    }
-
-    const numCols = summary.columns
-      .filter((c) =>
-        ['int', 'double', 'float', 'decimal', 'numeric', 'real', 'hugeint'].some((t) =>
-          c.data_type.toLowerCase().includes(t)
-        )
-      )
-      .map((c) => c.name);
-
-    const catCols = summary.columns
-      .filter((c) =>
-        ['varchar', 'text', 'str', 'char'].some((t) => c.data_type.toLowerCase().includes(t))
-      )
-      .map((c) => c.name);
-
-    const suggestions: string[] = [];
-    if (numCols.length > 0 && catCols.length > 0) {
-      suggestions.push(`What is the total ${numCols[0]} by ${catCols[0]}?`);
-      suggestions.push(`Show the top 5 ${catCols[0]} by ${numCols[0]}`);
-    }
-    if (numCols.length >= 2 && catCols.length > 0) {
-      suggestions.push(`Compare ${numCols[0]} and ${numCols[1]} across ${catCols[0]}`);
-    } else if (catCols.length > 0) {
-      suggestions.push(`How many unique ${catCols[0]} are in the dataset?`);
-    }
-
-    if (suggestions.length === 0) {
-      suggestions.push(
-        `Show the first 10 rows of ${summary.filename}`,
-        `Summarize all columns in ${summary.filename}`,
-        `Are there any missing values in this dataset?`
-      );
-    }
-
-    return suggestions.slice(0, 3);
-  };
-
-  // Check backend health & recover existing dataset
   useEffect(() => {
     let interval: NodeJS.Timeout;
 
     async function check() {
-      const online = await checkBackendHealth();
-      setBackendOnline(online);
-      if (online && !dataset) {
+      const status = await checkBackendHealth();
+      setBackendOnline(status.online);
+      setAuthRequired(status.authRequired);
+      if (status.online && !dataset) {
         try {
           const current = await getCurrentDataset();
           if (current) {
             setDataset(current);
-            setMessages((prev) =>
-              prev.length > 0
-                ? prev
-                : [
-                    {
-                      id: `welcome-recovered-${Date.now()}`,
-                      role: 'assistant',
-                      content: `✅ Loaded **${current.filename}** (${current.row_count.toLocaleString()} rows, ${current.column_count} columns).\n\nWhat would you like to explore about this data? You can ask a question or click a suggestion below:`,
-                      suggestions: buildSuggestionsForDataset(current),
-                      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-                    },
-                  ]
-            );
           }
         } catch {
           // No dataset loaded yet
@@ -141,9 +91,8 @@ export default function Home() {
     return () => clearInterval(interval);
   }, [dataset]);
 
-  // Scroll to bottom on new message
   useEffect(() => {
-    if (activeTab === 'overview') {
+    if (activeTab === 'overview' && messages.length > 0) {
       messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
   }, [messages, isLoading, activeTab]);
@@ -151,36 +100,25 @@ export default function Home() {
   const handleFilesUpload = async (files: File[]) => {
     if (!files || files.length === 0) return;
     setIsUploading(true);
+    const failedFiles: string[] = [];
+    let latestSummary: DatasetSummary | null = null;
     try {
-      let latestSummary: DatasetSummary | null = null;
       for (const file of files) {
-        latestSummary = await uploadDataset(file);
+        try {
+          latestSummary = await uploadDataset(file);
+          setDataset(latestSummary);
+        } catch (err: any) {
+          failedFiles.push(`${file.name}: ${err.message || 'Upload failed'}`);
+        }
       }
 
       if (latestSummary) {
-        setDataset(latestSummary);
-        const totalTables = latestSummary.loaded_tables?.length || 1;
-        const tableNames = latestSummary.loaded_tables?.map((t) => `\`${t.table_name}\``).join(', ') || `\`${latestSummary.table_name}\``;
-
-        const welcomeText =
-          totalTables > 1
-            ? `✅ Loaded **${latestSummary.filename}** as table \`${latestSummary.table_name}\` (${latestSummary.row_count.toLocaleString()} rows).\n\n🔗 **Multi-Table Workspace Active (${totalTables} tables loaded)**: ${tableNames}. You can now ask questions that **JOIN** across tables or explore individual tables!`
-            : `✅ Loaded **${latestSummary.filename}** as table \`${latestSummary.table_name || 'data_table'}\` (${latestSummary.row_count.toLocaleString()} rows, ${latestSummary.column_count} columns).\n\nWhat would you like to explore about this data? You can ask a question, upload another file to JOIN, or click a suggestion below:`;
-
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: `welcome-${Date.now()}`,
-            role: 'assistant',
-            content: welcomeText,
-            suggestions: buildSuggestionsForDataset(latestSummary!),
-            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-          },
-        ]);
         setActiveTab('overview');
       }
-    } catch (err: any) {
-      alert(`Upload failed: ${err.message || 'Make sure the backend is running.'}`);
+
+      if (failedFiles.length > 0) {
+        alert(`Some files could not be uploaded:\n${failedFiles.join('\n')}`);
+      }
     } finally {
       setIsUploading(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -269,7 +207,7 @@ Central,Noah Williams,600.00,6,Chicago`;
     if (!text || isLoading) return;
 
     if (!dataset) {
-      alert('Please upload or load sample data first!');
+      alert('Upload a dataset or load a sample first.');
       return;
     }
 
@@ -283,6 +221,7 @@ Central,Noah Williams,600.00,6,Chicago`;
     setMessages((prev) => [...prev, userMsg]);
     setInput('');
     setIsLoading(true);
+    setActiveTab('overview');
 
     try {
       const history = messages.slice(-4).map((m) => ({
@@ -299,6 +238,7 @@ Central,Noah Williams,600.00,6,Chicago`;
         sql_query: res.sql_query,
         query_result: res.query_result,
         chart: res.chart,
+        steps: res.steps,
         suggestions: res.suggestions,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       };
@@ -310,12 +250,46 @@ Central,Noah Williams,600.00,6,Chicago`;
         {
           id: `error-${Date.now()}`,
           role: 'assistant',
-          content: `⚠️ **Error**: ${err.message || 'Could not reach backend. Is run_backend.bat running?'}`,
+          content: `Request failed: ${err.message || 'Could not reach the backend API.'}`,
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         },
       ]);
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const handleRunInlineSql = async (msgId: string) => {
+    const query = (inlineSqlMap[msgId] || '').trim();
+    if (!query) return;
+    setRunningSqlId(msgId);
+    setInlineSqlError((prev) => ({ ...prev, [msgId]: null }));
+    try {
+      const res = await executeRawSql(query);
+      setMessages((prev) =>
+        prev.map((m) => {
+          if (m.id !== msgId) return m;
+          const updatedChart =
+            m.chart && res.rows.length > 0 && res.columns.length >= 2
+              ? {
+                  ...m.chart,
+                  x_column: res.columns[0],
+                  y_column: res.columns[1],
+                  data: res.rows.slice(0, 50),
+                }
+              : m.chart;
+          return {
+            ...m,
+            sql_query: query,
+            query_result: res.rows.slice(0, 100),
+            chart: updatedChart,
+          };
+        })
+      );
+    } catch (err: any) {
+      setInlineSqlError((prev) => ({ ...prev, [msgId]: err.message || 'Query failed' }));
+    } finally {
+      setRunningSqlId(null);
     }
   };
 
@@ -343,8 +317,15 @@ Central,Noah Williams,600.00,6,Chicago`;
     URL.revokeObjectURL(url);
   };
 
+  const isLight = theme === 'light';
+  const hasAnalysisMessages = messages.some((m) => m.role === 'user');
+
   return (
-    <div className={`flex h-screen overflow-hidden ${theme === 'dark' ? 'dark bg-[#080f24]' : 'bg-[#f4f7fb]'}`}>
+    <div
+      className={`flex h-screen overflow-hidden transition-colors ${
+        isLight ? 'bg-[#FAFAF8] text-[#161614]' : 'dark bg-[#0E0F11] text-[#F2F2EF]'
+      }`}
+    >
       <input
         type="file"
         multiple
@@ -357,161 +338,289 @@ Central,Noah Williams,600.00,6,Chicago`;
         className="hidden"
       />
 
-      {/* Navigation Sidebar (Deep Navy matching screenshot) */}
+      {/* Focused 2-Item Rail */}
       <NavigationSidebar
         activeTab={activeTab}
-        onTabChange={(tab) => setActiveTab(tab)}
+        onTabChange={(tab) => {
+          if (tab === 'data') setDataSection('tables');
+          setActiveTab(tab);
+        }}
         dataset={dataset}
+        authRequired={authRequired}
         theme={theme}
         onToggleTheme={toggleTheme}
       />
 
-      {/* Main Content Area */}
+      {/* Main Content Workspace */}
       <div className="flex-1 flex flex-col h-screen min-w-0 overflow-hidden">
-        {/* Top Navbar */}
         <TopNav
           dataset={dataset}
           isUploading={isUploading}
           onUploadClick={() => fileInputRef.current?.click()}
-          onLoadSampleClick={handleLoadSample}
-          onLoadMultiTableSampleClick={handleLoadMultiTableSample}
           onSelectTable={handleSelectTable}
           onRemoveTable={handleRemoveTable}
-          onOpenPreview={() => setIsPreviewOpen(true)}
+          onOpenRelationships={() => {
+            setDataSection('joins');
+            setActiveTab('data');
+          }}
+          onClearSession={() => setMessages([])}
           onExportPdf={() => exportPrintablePdfReport(dataset, messages)}
           onExportMarkdown={() => exportMarkdownReport(dataset, messages)}
-          hasMessages={messages.some((m) => m.role === 'user')}
+          hasMessages={hasAnalysisMessages}
           theme={theme}
         />
 
-        {/* Backend Offline Warning Banner */}
         {backendOnline === false && (
-          <div className="bg-amber-500 text-white text-xs px-4 py-2 text-center font-medium flex items-center justify-center gap-2">
-            <AlertCircle className="w-4 h-4" />
-            <span>Backend is offline. Please make sure <strong>run_backend.bat</strong> is running.</span>
+          <div className="bg-[#C2410C] text-white text-[12px] px-6 py-2 flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 flex-shrink-0" />
+            <span>
+              Backend API is unreachable. Start the FastAPI server (<code className="font-mono">run_backend.bat</code>) to query data.
+            </span>
           </div>
         )}
 
-        {/* Tab Views */}
         <div className="flex-1 flex flex-col overflow-hidden relative">
-          {/* TAB 1: OVERVIEW */}
+          {/* VIEW 1: ANALYSIS NOTEBOOK */}
           {activeTab === 'overview' && (
             <div className="flex-1 flex flex-col h-full overflow-hidden">
-              {/* Messages / Welcome Container */}
-              <div className="flex-1 overflow-y-auto p-4 md:p-8 space-y-6">
-                {!dataset && messages.length === 0 ? (
+              <div className="flex-1 overflow-y-auto px-6 py-8">
+                {!dataset ? (
                   <WelcomeCard
                     onLoadSample={handleLoadSample}
+                    onLoadMultiTableSample={handleLoadMultiTableSample}
                     onUploadClick={() => fileInputRef.current?.click()}
+                    onFilesDropped={handleFilesUpload}
                     isUploading={isUploading}
                     theme={theme}
                   />
                 ) : (
-                  <div className="max-w-3xl mx-auto space-y-5 pb-4">
-                    {messages.map((msg) => (
-                      <div
-                        key={msg.id}
-                        className={`flex gap-3.5 ${
-                          msg.role === 'user' ? 'justify-end' : 'justify-start'
-                        }`}
-                      >
-                        {msg.role === 'assistant' && (
-                          <div className="w-8 h-8 rounded-full bg-blue-600 text-white flex items-center justify-center flex-shrink-0 mt-0.5 shadow-sm">
-                            <Bot className="w-4 h-4" />
-                          </div>
-                        )}
+                  <div className="max-w-3xl mx-auto space-y-8 pb-6">
+                    <AutoBriefCard
+                      dataset={dataset}
+                      onInvestigate={(prompt) => handleSendMessage(prompt)}
+                      isLoading={isLoading}
+                      compactDefault={false}
+                      theme={theme}
+                    />
 
+                    {messages.map((msg) =>
+                      msg.role === 'user' ? (
                         <div
-                          className={`rounded-2xl px-5 py-4 max-w-[85%] text-xs leading-relaxed shadow-sm ${
-                            msg.role === 'user'
-                              ? 'bg-blue-600 text-white'
-                              : theme === 'light'
-                              ? 'bg-white border border-slate-200/90 text-slate-800'
-                              : 'bg-[#0c1630] border border-slate-800 text-slate-200'
+                          key={msg.id}
+                          className={`pt-6 border-t ${
+                            isLight ? 'border-[#E6E5E0]' : 'border-[#22252A]'
                           }`}
                         >
-                          {/* Markdown Text */}
-                          <div className="prose prose-sm max-w-none dark:prose-invert text-xs">
-                            <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.content}</ReactMarkdown>
+                          <div className="flex items-baseline justify-between gap-4">
+                            <h2
+                              className={`text-[18px] font-semibold tracking-tight leading-snug ${
+                                isLight ? 'text-[#161614]' : 'text-[#F2F2EF]'
+                              }`}
+                            >
+                              {msg.content}
+                            </h2>
+                            <span
+                              className={`text-[11px] tabular-nums flex-shrink-0 ${
+                                isLight ? 'text-[#8A8882]' : 'text-[#6B6F76]'
+                              }`}
+                            >
+                              {msg.timestamp}
+                            </span>
                           </div>
-
-                          {/* Dynamic Plotly Chart */}
-                          {msg.chart && <DataChart chart={msg.chart} theme={theme} />}
-
-                          {/* SQL Accordion */}
-                          {msg.sql_query && (
-                            <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+                        </div>
+                      ) : (
+                        <article key={msg.id} className="space-y-4">
+                          {/* Multi-Step Proof Trail */}
+                          {msg.steps && msg.steps.length > 1 && (
+                            <div
+                              className={`rounded-lg border text-[12px] ${
+                                isLight
+                                  ? 'bg-[#F3F2EE]/70 border-[#E6E5E0]'
+                                  : 'bg-[#121417] border-[#26292E]'
+                              }`}
+                            >
                               <button
+                                type="button"
                                 onClick={() =>
-                                  setExpandedSqlId(expandedSqlId === msg.id ? null : msg.id)
+                                  setExpandedStepsId(expandedStepsId === msg.id ? null : msg.id)
                                 }
-                                className="flex items-center gap-1.5 text-[11px] text-blue-500 hover:text-blue-600 font-semibold"
+                                className="w-full px-3.5 py-2 flex items-center justify-between text-left"
                               >
-                                <Code className="w-3.5 h-3.5" />
-                                <span>{expandedSqlId === msg.id ? 'Hide DuckDB SQL' : 'View DuckDB SQL'}</span>
+                                <span className="flex items-center gap-2 font-medium">
+                                  <Layers className="w-3.5 h-3.5 text-[#1D4ED8] dark:text-[#3B82F6]" />
+                                  <span>Investigated across {msg.steps.length} DuckDB queries</span>
+                                </span>
+                                {expandedStepsId === msg.id ? (
+                                  <ChevronDown className="w-3.5 h-3.5 opacity-60" />
+                                ) : (
+                                  <ChevronRight className="w-3.5 h-3.5 opacity-60" />
+                                )}
                               </button>
 
-                              {expandedSqlId === msg.id && (
-                                <div className="mt-2 p-3 bg-slate-900 border border-slate-800 rounded-lg text-emerald-400 font-mono text-[11px] overflow-x-auto whitespace-pre-wrap">
-                                  {msg.sql_query}
+                              {expandedStepsId === msg.id && (
+                                <div
+                                  className={`px-3.5 pb-3 pt-2 border-t space-y-3 ${
+                                    isLight ? 'border-[#E6E5E0]' : 'border-[#26292E]'
+                                  }`}
+                                >
+                                  {msg.steps.map((step) => (
+                                    <div key={step.step_number} className="space-y-1">
+                                      <div className="flex items-center justify-between gap-2">
+                                        <span className="font-medium">
+                                          {step.step_number}. {step.title}
+                                        </span>
+                                        <span className="text-[11px] tabular-nums opacity-65">
+                                          {step.row_count.toLocaleString()} rows
+                                        </span>
+                                      </div>
+                                      <pre
+                                        className={`p-2.5 rounded-md font-mono text-[11px] overflow-x-auto whitespace-pre-wrap border ${
+                                          isLight
+                                            ? 'bg-white border-[#E6E5E0] text-[#161614]'
+                                            : 'bg-[#0E0F11] border-[#22252A] text-[#D1D5DB]'
+                                        }`}
+                                      >
+                                        {step.sql_query}
+                                      </pre>
+                                    </div>
+                                  ))}
                                 </div>
                               )}
                             </div>
                           )}
 
-                          {/* Query Results Count & CSV Download */}
-                          {msg.query_result && msg.query_result.length > 0 && (
-                            <div className="mt-2.5 flex items-center justify-between text-[11px] text-slate-400">
-                              <span>Returned {msg.query_result.length} rows</span>
-                              <button
-                                onClick={() => handleDownloadCsv(msg.query_result!)}
-                                className="flex items-center gap-1 text-slate-600 dark:text-slate-300 hover:text-blue-500 font-medium"
-                              >
-                                <Download className="w-3 h-3" />
-                                <span>Download CSV</span>
-                              </button>
-                            </div>
-                          )}
+                          {/* Grounded Analytical Narrative */}
+                          <div
+                            className={`analyst-prose text-[14px] ${
+                              isLight ? 'text-[#262623]' : 'text-[#E2E4E9]'
+                            }`}
+                          >
+                            <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.content}</ReactMarkdown>
+                          </div>
 
-                          {/* Follow-up suggestions */}
-                          {msg.suggestions && msg.suggestions.length > 0 && (
-                            <div className="mt-3.5 pt-3 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
-                              <p className="text-[11px] text-slate-400 font-medium">Suggested questions:</p>
-                              <div className="flex flex-wrap gap-1.5">
-                                {msg.suggestions.map((sug, i) => (
+                          {/* Visual Chart */}
+                          {msg.chart && <DataChart chart={msg.chart} theme={theme} />}
+
+                          {/* Evidence Footer + Inline Editable SQL Runner */}
+                          {(msg.sql_query || (msg.query_result && msg.query_result.length > 0)) && (
+                            <div className="space-y-2 pt-1">
+                              <div
+                                className={`flex flex-wrap items-center gap-4 text-[12px] ${
+                                  isLight ? 'text-[#6E6D68]' : 'text-[#8E9299]'
+                                }`}
+                              >
+                                {msg.sql_query && (
                                   <button
-                                    key={i}
-                                    onClick={() => handleSendMessage(sug)}
-                                    disabled={isLoading}
-                                    className={`text-[11px] px-2.5 py-1 rounded-lg border transition text-left ${
-                                      theme === 'light'
-                                        ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
-                                        : 'bg-slate-800/80 hover:bg-slate-800 border-slate-700 text-slate-300'
+                                    type="button"
+                                    onClick={() => {
+                                      if (expandedSqlId === msg.id) {
+                                        setExpandedSqlId(null);
+                                      } else {
+                                        setInlineSqlMap((prev) => ({
+                                          ...prev,
+                                          [msg.id]: prev[msg.id] ?? msg.sql_query!,
+                                        }));
+                                        setExpandedSqlId(msg.id);
+                                      }
+                                    }}
+                                    className={`inline-flex items-center gap-1.5 font-medium transition-colors ${
+                                      isLight ? 'hover:text-[#161614]' : 'hover:text-[#F2F2EF]'
                                     }`}
                                   >
-                                    {sug}
+                                    <Code className="w-3.5 h-3.5" />
+                                    <span>{expandedSqlId === msg.id ? 'Hide SQL' : 'View / Edit SQL'}</span>
                                   </button>
-                                ))}
+                                )}
+
+                                {msg.query_result && msg.query_result.length > 0 && (
+                                  <>
+                                    <span className="tabular-nums opacity-75">
+                                      {msg.query_result.length.toLocaleString()} rows returned
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDownloadCsv(msg.query_result!)}
+                                      className={`inline-flex items-center gap-1.5 font-medium transition-colors ${
+                                        isLight ? 'hover:text-[#161614]' : 'hover:text-[#F2F2EF]'
+                                      }`}
+                                    >
+                                      <Download className="w-3.5 h-3.5" />
+                                      <span>Export CSV</span>
+                                    </button>
+                                  </>
+                                )}
                               </div>
+
+                              {expandedSqlId === msg.id && msg.sql_query && (
+                                <div
+                                  className={`rounded-lg border overflow-hidden ${
+                                    isLight ? 'border-[#DCDAD3] bg-[#161614]' : 'border-[#26292E] bg-[#0B0C0E]'
+                                  }`}
+                                >
+                                  <textarea
+                                    value={inlineSqlMap[msg.id] ?? msg.sql_query}
+                                    onChange={(e) =>
+                                      setInlineSqlMap((prev) => ({ ...prev, [msg.id]: e.target.value }))
+                                    }
+                                    rows={4}
+                                    className="w-full p-3.5 bg-transparent text-[#ECECE8] font-mono text-[12px] leading-relaxed resize-y focus:outline-none"
+                                  />
+                                  <div className="px-3.5 py-2 border-t border-white/10 flex items-center justify-between gap-2">
+                                    <span className="text-[11px] text-[#FB923C] font-mono truncate">
+                                      {inlineSqlError[msg.id] || ''}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      disabled={runningSqlId === msg.id}
+                                      onClick={() => handleRunInlineSql(msg.id)}
+                                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-[#F2F2EF] hover:bg-white text-[#0E0F11] text-[11px] font-medium disabled:opacity-40 flex-shrink-0"
+                                    >
+                                      <Play className="w-3 h-3 fill-current" />
+                                      <span>{runningSqlId === msg.id ? 'Running...' : 'Re-run SQL'}</span>
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
                             </div>
                           )}
-                        </div>
 
-                        {msg.role === 'user' && (
-                          <div className="w-8 h-8 rounded-full bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center flex-shrink-0 mt-0.5">
-                            <User className="w-4 h-4" />
-                          </div>
-                        )}
-                      </div>
-                    ))}
+                          {/* Follow-up Prompts */}
+                          {msg.suggestions && msg.suggestions.length > 0 && (
+                            <div
+                              className={`pt-3 border-t space-y-1 ${
+                                isLight ? 'border-[#EFEEE9]' : 'border-[#1E2025]'
+                              }`}
+                            >
+                              {msg.suggestions.map((sug, i) => (
+                                <button
+                                  key={i}
+                                  type="button"
+                                  onClick={() => handleSendMessage(sug)}
+                                  disabled={isLoading}
+                                  className={`group flex items-center gap-2 py-1 text-left text-[13px] transition-colors disabled:opacity-40 ${
+                                    isLight
+                                      ? 'text-[#5C5B57] hover:text-[#1D4ED8]'
+                                      : 'text-[#8E9299] hover:text-[#60A5FA]'
+                                  }`}
+                                >
+                                  <ArrowRight className="w-3.5 h-3.5 opacity-45 group-hover:opacity-100 flex-shrink-0" />
+                                  <span>{sug}</span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </article>
+                      )
+                    )}
 
-                    {/* Loading Indicator */}
                     {isLoading && (
-                      <div className="flex gap-3.5 items-center text-slate-500 text-xs">
-                        <div className="w-8 h-8 rounded-full bg-blue-600 text-white flex items-center justify-center animate-spin">
-                          <RotateCcw className="w-4 h-4" />
-                        </div>
-                        <span className="animate-pulse">Analyzing with DuckDB & Gemini...</span>
+                      <div
+                        className={`flex items-center gap-2.5 text-[13px] py-2 ${
+                          isLight ? 'text-[#6E6D68]' : 'text-[#8E9299]'
+                        }`}
+                      >
+                        <Loader2 className="w-4 h-4 animate-spin text-[#1D4ED8] dark:text-[#3B82F6]" />
+                        <span>Planning queries, executing in DuckDB, and grounding findings...</span>
                       </div>
                     )}
 
@@ -520,24 +629,32 @@ Central,Noah Williams,600.00,6,Chicago`;
                 )}
               </div>
 
-              {/* Chat Input Bar (Floating matching screenshot) */}
-              <div className="p-4 md:px-8 max-w-3xl w-full mx-auto">
+              {/* Clean Prompt Composer */}
+              <div
+                className={`px-6 py-4 border-t ${
+                  isLight ? 'bg-[#FAFAF8] border-[#E6E5E0]' : 'bg-[#0E0F11] border-[#22252A]'
+                }`}
+              >
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
                     handleSendMessage();
                   }}
-                  className={`flex items-center gap-2 rounded-2xl p-1.5 px-3 border shadow-lg transition-all ${
-                    theme === 'light'
-                      ? 'bg-white border-slate-200/90 shadow-slate-200/50 focus-within:border-blue-500'
-                      : 'bg-[#0b142c] border-slate-800 shadow-black/40 focus-within:border-blue-500'
+                  className={`max-w-3xl mx-auto flex items-center gap-2 rounded-xl px-3 py-1.5 border transition-colors ${
+                    isLight
+                      ? 'bg-white border-[#DCDAD3] focus-within:border-[#161614]'
+                      : 'bg-[#16181B] border-[#2A2E35] focus-within:border-[#6B6F76]'
                   }`}
                 >
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    className="p-1.5 text-slate-400 hover:text-blue-500 transition"
-                    title="Upload file"
+                    className={`p-1.5 transition-colors ${
+                      isLight
+                        ? 'text-[#8A8882] hover:text-[#161614]'
+                        : 'text-[#6B6F76] hover:text-[#F2F2EF]'
+                    }`}
+                    title="Upload files"
                   >
                     <Paperclip className="w-4 h-4" />
                   </button>
@@ -549,74 +666,48 @@ Central,Noah Williams,600.00,6,Chicago`;
                     disabled={isLoading || !dataset}
                     placeholder={
                       !dataset
-                        ? 'Upload a dataset to ask questions...'
-                        : `Ask anything about ${dataset.filename} (e.g., "${
-                            buildSuggestionsForDataset(dataset)[0] || 'Show summary statistics'
-                          }")...`
+                        ? 'Upload data above to begin investigating...'
+                        : (dataset.loaded_tables?.length || 1) > 1
+                        ? `Ask a "why", comparison, or join question across all ${dataset.loaded_tables?.length} tables...`
+                        : `Ask a question about ${dataset.table_name || dataset.filename}...`
                     }
-                    className={`flex-1 bg-transparent px-2 py-2 text-xs focus:outline-none ${
-                      theme === 'light' ? 'text-slate-900 placeholder:text-slate-400' : 'text-white placeholder:text-slate-500'
+                    className={`flex-1 bg-transparent px-1.5 py-2 text-[14px] focus:outline-none ${
+                      isLight
+                        ? 'text-[#161614] placeholder:text-[#8A8882]'
+                        : 'text-[#F2F2EF] placeholder:text-[#6B6F76]'
                     }`}
                   />
 
                   <button
                     type="submit"
                     disabled={isLoading || !input.trim() || !dataset}
-                    className="p-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white transition shadow-md shadow-blue-600/30 flex-shrink-0"
-                    title="Send message"
+                    className={`p-2 rounded-lg transition-colors disabled:opacity-30 flex-shrink-0 ${
+                      isLight
+                        ? 'bg-[#161614] hover:bg-[#2C2C29] text-[#FAFAF8]'
+                        : 'bg-[#F2F2EF] hover:bg-white text-[#0E0F11]'
+                    }`}
+                    title="Run analysis"
                   >
-                    <Send className="w-3.5 h-3.5" />
+                    <ArrowUp className="w-4 h-4" />
                   </button>
                 </form>
               </div>
             </div>
           )}
 
-          {/* TAB 2: DATA */}
+          {/* VIEW 2: UNIFIED DATA & JOINS INSPECTOR */}
           {activeTab === 'data' && (
-            <DataExplorerView dataset={dataset} theme={theme} />
-          )}
-
-          {/* TAB 3: SQL WORKSPACE */}
-          {activeTab === 'sql' && (
-            <SqlWorkspaceView dataset={dataset} theme={theme} />
-          )}
-
-          {/* TAB 4: HISTORY */}
-          {activeTab === 'history' && (
-            <HistoryView
-              messages={messages}
-              onSelectPrompt={(p) => {
-                setInput(p);
-                setActiveTab('overview');
-              }}
-              onOpenSql={(s) => {
-                setActiveTab('sql');
-              }}
-              onExportPdf={() => exportPrintablePdfReport(dataset, messages)}
-              onExportMarkdown={() => exportMarkdownReport(dataset, messages)}
+            <DataWorkspaceView
+              dataset={dataset}
+              initialSection={dataSection}
+              onActivateTable={handleSelectTable}
+              onDatasetUpdated={(updated) => setDataset(updated)}
+              onAskJoinInAnalysis={(prompt) => handleSendMessage(prompt)}
               theme={theme}
-            />
-          )}
-
-          {/* TAB 5: SETTINGS */}
-          {activeTab === 'settings' && (
-            <SettingsView
-              theme={theme}
-              onToggleTheme={toggleTheme}
-              backendOnline={backendOnline}
-              onClearSession={() => setMessages([])}
             />
           )}
         </div>
       </div>
-
-      {/* Dataset Preview Modal */}
-      <PreviewModal
-        dataset={dataset}
-        isOpen={isPreviewOpen}
-        onClose={() => setIsPreviewOpen(false)}
-      />
     </div>
   );
 }

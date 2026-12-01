@@ -2,12 +2,86 @@
 @source "../**/*.{js,ts,jsx,tsx}";
 
 :root {
-  --background: #020617;
-  --foreground: #f8fafc;
+  --bg-canvas: #fafaf8;
+  --bg-surface: #ffffff;
+  --bg-rail: #f3f2ee;
+  --border-hairline: #e6e5e0;
+  --ink-primary: #161614;
+  --ink-secondary: #5c5b57;
+  --ink-muted: #8a8882;
+  --accent: #1d4ed8;
+}
+
+.dark {
+  --bg-canvas: #0e0f11;
+  --bg-surface: #16181b;
+  --bg-rail: #121417;
+  --border-hairline: #26292e;
+  --ink-primary: #f2f2ef;
+  --ink-secondary: #a0a3a9;
+  --ink-muted: #6b6f76;
+  --accent: #3b82f6;
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, 'Open Sans', 'Helvetica Neue', sans-serif;
+  background: var(--bg-canvas);
+  color: var(--ink-primary);
+  font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Restrained editorial prose styling inside Markdown answers */
+.analyst-prose p {
+  margin-bottom: 0.65rem;
+  line-height: 1.65;
+}
+.analyst-prose p:last-child {
+  margin-bottom: 0;
+}
+.analyst-prose ul,
+.analyst-prose ol {
+  margin: 0.5rem 0 0.75rem 1.25rem;
+  line-height: 1.6;
+}
+.analyst-prose ul {
+  list-style-type: disc;
+}
+.analyst-prose ol {
+  list-style-type: decimal;
+}
+.analyst-prose li {
+  margin-bottom: 0.3rem;
+}
+.analyst-prose strong {
+  font-weight: 600;
+}
+.analyst-prose code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.85em;
+  padding: 0.1rem 0.35rem;
+  border-radius: 0.25rem;
+  background: rgba(128, 128, 128, 0.12);
+}
+.analyst-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.75rem 0;
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+}
+.analyst-prose th,
+.analyst-prose td {
+  text-align: left;
+  padding: 0.45rem 0.65rem;
+  border-bottom: 1px solid var(--border-hairline);
+}
+.analyst-prose th {
+  font-weight: 600;
+  color: var(--ink-secondary);
 }

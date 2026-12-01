@@ -6,8 +6,8 @@ from typing import Any
 import httpx
 from app.config import settings
 from app.core.db import dataset_manager
-from app.core.prompts import SYSTEM_ANALYST_PROMPT, SQL_FIX_PROMPT
-from app.models.schemas import ChatResponse, ChartSpec, DatasetSummary
+from app.core.prompts import SYSTEM_ANALYST_PROMPT, SYNTHESIS_PROMPT, SQL_FIX_PROMPT
+from app.models.schemas import ChatResponse, ChartSpec, DatasetSummary, InvestigationStep
 
 logger = logging.getLogger(__name__)
 
@@ -88,8 +88,20 @@ class LLMAnalystEngine:
             raise last_error
         raise RuntimeError("All Gemini models are currently unavailable.")
 
+    @staticmethod
+    def _is_id_or_index_col(name: str) -> bool:
+        low = name.lower().strip()
+        return (
+            low.endswith("id")
+            or low.endswith("_id")
+            or low.endswith("key")
+            or low.endswith("code")
+            or low.endswith("ref")
+            or low in {"id", "uuid", "guid", "url", "number", "year", "round", "index", "seq"}
+        )
+
     def generate_starter_questions(self, summary: DatasetSummary) -> list[str]:
-        """Generates 3-4 tailored starter questions instantaneously from the dataset's actual schema."""
+        """Generates 3 tailored starter questions instantaneously, excluding ID columns from summable metrics."""
         numeric_cols = [
             c.name
             for c in summary.columns
@@ -97,18 +109,20 @@ class LLMAnalystEngine:
                 t in c.data_type.lower()
                 for t in ["int", "double", "float", "decimal", "numeric", "real", "hugeint"]
             )
+            and not self._is_id_or_index_col(c.name)
         ]
         cat_cols = [
             c.name
             for c in summary.columns
             if any(t in c.data_type.lower() for t in ["varchar", "text", "str", "char"])
-            and not any(id_kw in c.name.lower() for id_kw in ["id", "uuid", "code"])
+            and not self._is_id_or_index_col(c.name)
         ]
         if not cat_cols:
             cat_cols = [
                 c.name
                 for c in summary.columns
                 if any(t in c.data_type.lower() for t in ["varchar", "text", "str", "char"])
+                and c.name.lower() != "url"
             ]
         date_cols = [
             c.name
@@ -120,17 +134,37 @@ class LLMAnalystEngine:
         questions: list[str] = []
         joins = dataset_manager.find_joinable_columns()
         if joins:
-            j = joins[0]
-            questions.append(
-                f"Join {j['left_table']} and {j['right_table']} on {j['left_col']} to compare metrics"
+            # Prefer a confirmed join involving the active table; otherwise use top confirmed join
+            active_tbl = summary.table_name
+            preferred = next(
+                (j for j in joins if j["left_table"] == active_tbl or j["right_table"] == active_tbl),
+                joins[0],
             )
+            questions.append(
+                f"Join {preferred['left_table']} and {preferred['right_table']} on {preferred['left_col']} and show top 10 results"
+            )
+            if len(joins) > 1:
+                second = next(
+                    (
+                        j
+                        for j in joins
+                        if (j["left_table"], j["right_table"]) != (preferred["left_table"], preferred["right_table"])
+                    ),
+                    None,
+                )
+                if second:
+                    questions.append(
+                        f"Compare {second['left_table']} and {second['right_table']} using {second['left_col']}"
+                    )
 
         if numeric_cols and cat_cols:
-            questions.append(f"What is the total {numeric_cols[0]} by {cat_cols[0]}?")
+            questions.append(f"What is the total {numeric_cols[0]} by {cat_cols[0]} in {summary.table_name}?")
             if len(cat_cols) > 1:
-                questions.append(f"Show top 5 {cat_cols[1]} by {numeric_cols[0]}")
+                questions.append(f"Show top 5 {cat_cols[1]} by {numeric_cols[0]} in {summary.table_name}")
             else:
-                questions.append(f"Show top 5 {cat_cols[0]} by {numeric_cols[0]}")
+                questions.append(f"Show top 5 {cat_cols[0]} by {numeric_cols[0]} in {summary.table_name}")
+        elif numeric_cols:
+            questions.append(f"Summarize min, average, and max {numeric_cols[0]} in {summary.table_name}")
         if len(numeric_cols) >= 2 and cat_cols:
             questions.append(
                 f"Which {cat_cols[-1]} has the highest {numeric_cols[1]}?"
@@ -138,31 +172,116 @@ class LLMAnalystEngine:
         elif date_cols and numeric_cols:
             questions.append(f"How does {numeric_cols[0]} trend over {date_cols[0]}?")
         elif cat_cols:
-            questions.append(f"How many unique {cat_cols[0]} are there?")
+            questions.append(f"How many unique {cat_cols[0]} are in {summary.table_name}?")
 
-        if not questions:
-            questions = [
-                f"Show the first 10 rows of {summary.filename}",
-                "Summarize all columns in this dataset",
-                "Are there any missing values in this data?",
-            ]
+        if len(questions) < 3:
+            questions.extend(
+                [
+                    f"Show row counts across all loaded tables" if len(summary.loaded_tables) > 1 else f"Show the first 10 rows of {summary.table_name}",
+                    f"Summarize key statistics in {summary.table_name}",
+                    f"Are there any missing values in {summary.table_name}?",
+                ]
+            )
 
         return questions[:3]
+
+    def discover_ai_relationships(self) -> list[dict[str, Any]]:
+        """Uses Gemini to spot semantic relationships across tables (especially columns with different names)."""
+        if len(dataset_manager.tables) < 2:
+            return []
+        self._get_api_key()
+
+        schema_context = dataset_manager.get_all_tables_schema_context()
+        prompt = (
+            "You are a database schema analyst. Inspect the following loaded tables and their sample values.\n"
+            "Find pairs of columns across DIFFERENT tables that likely represent the same entity or joinable data, "
+            "ESPECIALLY when column names are DIFFERENT (for example: customer_id vs buyer_code, driverRef vs code, team vs constructor).\n"
+            "Ignore generic non-key columns like url, points, position, time, milliseconds, lap, sales, profit.\n"
+            "Return ONLY valid JSON with this structure:\n"
+            '{"relationships": [{"left_table": "...", "left_col": "...", "right_table": "...", "right_col": "...", "reason": "short explanation"}]}\n\n'
+            f"<dataset_schema>\n{schema_context}\n</dataset_schema>"
+        )
+        raw_text = self._call_gemini_with_fallback(prompt)
+        parsed = json.loads(self._clean_json_response(raw_text))
+        rels = parsed.get("relationships", [])
+        return rels if isinstance(rels, list) else []
+
+    def _synthesize_grounded_answer(
+        self,
+        user_message: str,
+        executed_steps: list[dict[str, Any]],
+        fallback_suggestions: list[str],
+    ) -> tuple[str, list[str]]:
+        """Pass 2: feeds ACTUAL DuckDB query result rows back to Gemini to produce a data-grounded memo."""
+        compact_results = [
+            {
+                "step": s["step_number"],
+                "title": s["title"],
+                "row_count": s["row_count"],
+                "rows": s["records"][:15],
+            }
+            for s in executed_steps
+        ]
+        results_json = json.dumps(compact_results, default=str, indent=2)
+        if len(results_json) > 9000:
+            compact_results = [
+                {
+                    "step": s["step_number"],
+                    "title": s["title"],
+                    "row_count": s["row_count"],
+                    "rows": s["records"][:6],
+                }
+                for s in executed_steps
+            ]
+            results_json = json.dumps(compact_results, default=str, indent=2)
+
+        try:
+            synth_prompt = SYNTHESIS_PROMPT.format(
+                user_question=user_message,
+                results_json=results_json,
+            )
+            raw_synth = self._call_gemini_with_fallback(synth_prompt)
+            parsed_synth = json.loads(self._clean_json_response(raw_synth))
+            answer = parsed_synth.get("answer")
+            suggestions = parsed_synth.get("suggestions") or fallback_suggestions
+            if answer and isinstance(answer, str) and answer.strip():
+                return answer.strip(), suggestions[:3]
+        except Exception as e:
+            logger.warning(f"Pass-2 synthesis unavailable ({e}); building deterministic grounded summary.")
+
+        # Deterministic grounded summary citing actual numbers from DuckDB rows
+        lines: list[str] = []
+        for s in executed_steps:
+            recs = s["records"]
+            if not recs:
+                lines.append(f"**{s['title']}**: No matching rows returned.")
+                continue
+            cols = list(recs[0].keys())
+            top = recs[0]
+            if len(cols) >= 2:
+                summary_parts = [f"`{k}` = **{top[k]}**" for k in cols[:3]]
+                lines.append(
+                    f"**{s['title']}** ({s['row_count']} rows) — Leading row: {', '.join(summary_parts)}."
+                )
+            else:
+                lines.append(
+                    f"**{s['title']}** ({s['row_count']} rows) — Top value: **{top[cols[0]]}**."
+                )
+        return "\n\n".join(lines) or "Query executed successfully.", fallback_suggestions[:3]
 
     def analyze_query(
         self, user_message: str, summary: DatasetSummary, history: list[dict] = None
     ) -> ChatResponse:
-        """Translates user prompt into SQL, executes it on DuckDB, and returns explanation + charts."""
+        """Multi-step grounded analyst: Plans 1-3 SQL queries, runs them in DuckDB, then synthesizes insights from real rows."""
         try:
             self._get_api_key()
         except ValueError as e:
             return ChatResponse(
-                answer="⚠️ **Gemini API Key Missing**: Please set `GEMINI_API_KEY` in `backend/.env` to start analyzing data.",
+                answer="Gemini API key is not configured. Set `GEMINI_API_KEY` in `backend/.env` to enable AI analysis.",
                 error=str(e),
                 suggestions=self.generate_starter_questions(summary),
             )
 
-        # Build multi-table schema context (untrusted, user-uploaded content)
         schema_context = dataset_manager.get_all_tables_schema_context()
         safe_preview = [
             {
@@ -177,7 +296,6 @@ class LLMAnalystEngine:
             schema_context=schema_context, sample_rows=sample_rows_json
         )
 
-        # Build conversation contents
         prompt_content = f"User Question: {user_message}"
         if history and len(history) > 0:
             history_text = "\n".join(
@@ -193,52 +311,102 @@ class LLMAnalystEngine:
             logger.warning(f"Cloud LLM unavailable ({e}); activating local DuckDB SQL analyzer fallback.")
             return self._local_nl_to_sql_fallback(user_message, summary)
 
-        sql_query = parsed.get("sql_query")
-        explanation = parsed.get("explanation", "Here is what I found in your data:")
-        chart_dict = parsed.get("chart", {})
-        suggestions = parsed.get("suggestions") or self.generate_starter_questions(summary)
+        # Support both new multi-step `steps` array and legacy single `sql_query` key
+        raw_steps = parsed.get("steps")
+        if not isinstance(raw_steps, list):
+            single_sql = parsed.get("sql_query")
+            raw_steps = [{"title": "Analytical query", "sql_query": single_sql}] if single_sql else []
 
-        if not sql_query:
-            return ChatResponse(answer=explanation, suggestions=suggestions)
+        direct_answer = parsed.get("direct_answer") or parsed.get("explanation")
+        chart_dict = parsed.get("chart") or {}
+        plan_suggestions = parsed.get("suggestions") or self.generate_starter_questions(summary)
 
-        # Execute SQL on DuckDB
-        records, col_names, executed_sql, error = self._execute_with_self_healing(
-            sql_query, schema_context
-        )
+        if not raw_steps:
+            return ChatResponse(
+                answer=direct_answer or "Ask a question about any of your loaded tables to run an analysis.",
+                suggestions=plan_suggestions[:3],
+            )
 
-        if error:
-            logger.warning(f"SQL execution failed ({error}); falling back to local DuckDB SQL analyzer.")
+        # Execute up to 3 planned SQL queries via self-healing DuckDB runner
+        executed_steps: list[dict[str, Any]] = []
+        for idx, step_obj in enumerate(raw_steps[:3], start=1):
+            sql_q = (step_obj or {}).get("sql_query")
+            step_title = (step_obj or {}).get("title") or f"Step {idx}"
+            if not sql_q or not isinstance(sql_q, str):
+                continue
+            records, col_names, executed_sql, err = self._execute_with_self_healing(
+                sql_q, schema_context
+            )
+            if not err:
+                executed_steps.append(
+                    {
+                        "step_number": len(executed_steps) + 1,
+                        "title": step_title,
+                        "sql_query": executed_sql,
+                        "records": records,
+                        "col_names": col_names,
+                        "row_count": len(records),
+                    }
+                )
+
+        if not executed_steps:
+            logger.warning("All planned SQL queries failed; falling back to local DuckDB SQL analyzer.")
             return self._local_nl_to_sql_fallback(user_message, summary)
 
-        # Build chart object if chart recommended
+        # Pass 2: Grounded narrative synthesis using ACTUAL DuckDB results
+        grounded_answer, final_suggestions = self._synthesize_grounded_answer(
+            user_message=user_message,
+            executed_steps=executed_steps,
+            fallback_suggestions=plan_suggestions,
+        )
+
+        # Select primary step for chart + primary SQL/table preview
+        chart_step_idx = chart_dict.get("step_index", 0)
+        if not isinstance(chart_step_idx, int) or chart_step_idx < 0 or chart_step_idx >= len(executed_steps):
+            chart_step_idx = 0
+        primary = executed_steps[chart_step_idx]
+        primary_records = primary["records"]
+        primary_cols = primary["col_names"]
+
         chart_spec = None
         chart_type = chart_dict.get("chart_type", "none")
-        if chart_type and chart_type != "none" and len(records) > 0:
+        if chart_type and chart_type != "none" and len(primary_records) > 0:
             x_col = chart_dict.get("x_column")
             y_col = chart_dict.get("y_column")
-            title = chart_dict.get("title", "Data Visualization")
+            title = chart_dict.get("title") or primary["title"]
 
-            # Fallback to first 2 columns of query result if column names differed slightly
-            if x_col not in records[0] and len(col_names) >= 1:
-                x_col = col_names[0]
-            if y_col and y_col not in records[0] and len(col_names) >= 2:
-                y_col = col_names[1]
+            if x_col not in primary_records[0] and len(primary_cols) >= 1:
+                x_col = primary_cols[0]
+            if y_col and y_col not in primary_records[0] and len(primary_cols) >= 2:
+                y_col = primary_cols[1]
 
-            if x_col in records[0] and (y_col is None or y_col in records[0]):
+            if x_col in primary_records[0] and (y_col is None or y_col in primary_records[0]):
                 chart_spec = ChartSpec(
                     chart_type=chart_type,
                     title=title,
                     x_column=x_col,
                     y_column=y_col,
-                    data=records[:50],
+                    data=primary_records[:50],
                 )
 
+        step_models = [
+            InvestigationStep(
+                step_number=s["step_number"],
+                title=s["title"],
+                sql_query=s["sql_query"],
+                row_count=s["row_count"],
+                preview_rows=s["records"][:10],
+            )
+            for s in executed_steps
+        ]
+
         return ChatResponse(
-            answer=explanation,
-            sql_query=executed_sql,
-            query_result=records[:100],
+            answer=grounded_answer,
+            sql_query=primary["sql_query"],
+            query_result=primary_records[:100],
             chart=chart_spec,
-            suggestions=suggestions,
+            steps=step_models,
+            suggestions=final_suggestions,
         )
 
     def _execute_with_self_healing(
@@ -280,31 +448,70 @@ class LLMAnalystEngine:
         # Check if user is asking for a multi-table JOIN and we have joinable columns
         joins = dataset_manager.find_joinable_columns()
         if ("join" in q_lower or "compare" in q_lower or "target" in q_lower) and joins:
-            j = joins[0]
+            # Prefer a join whose table names are mentioned in the user's question
+            j = next(
+                (
+                    cand
+                    for cand in joins
+                    if cand["left_table"].lower() in q_lower and cand["right_table"].lower() in q_lower
+                ),
+                next(
+                    (
+                        cand
+                        for cand in joins
+                        if cand["left_table"].lower() in q_lower or cand["right_table"].lower() in q_lower
+                    ),
+                    joins[0],
+                ),
+            )
             t1, t2 = j["left_table"], j["right_table"]
             c1, c2 = j["left_col"], j["right_col"]
+            label_col = next(
+                (
+                    c.name
+                    for c in dataset_manager.tables[t1]["columns"]
+                    if any(t in c.data_type.lower() for t in ["varchar", "text", "str", "char"])
+                    and not self._is_id_or_index_col(c.name)
+                ),
+                None,
+            )
             t1_nums = [
                 c.name
                 for c in dataset_manager.tables[t1]["columns"]
                 if any(t in c.data_type.lower() for t in ["int", "double", "float", "decimal", "numeric"])
                 and c.name != c1
+                and not self._is_id_or_index_col(c.name)
             ]
             t2_nums = [
                 c.name
                 for c in dataset_manager.tables[t2]["columns"]
                 if any(t in c.data_type.lower() for t in ["int", "double", "float", "decimal", "numeric"])
                 and c.name != c2
+                and not self._is_id_or_index_col(c.name)
             ]
+            group_col_sql = f'a."{label_col}"' if label_col else f'a."{c1}"'
             if t1_nums and t2_nums:
                 n1, n2 = t1_nums[0], t2_nums[0]
                 sql = (
-                    f'SELECT a."{c1}", ROUND(SUM(a."{n1}"), 2) AS "Total_{n1}", '
-                    f'ROUND(AVG(b."{n2}"), 2) AS "{n2}" '
+                    f'SELECT {group_col_sql}, ROUND(SUM(a."{n1}"), 2) AS "Total_{n1}", '
+                    f'ROUND(AVG(b."{n2}"), 2) AS "Avg_{n2}" '
                     f'FROM "{t1}" a JOIN "{t2}" b ON a."{c1}" = b."{c2}" '
-                    f'GROUP BY a."{c1}" ORDER BY "Total_{n1}" DESC LIMIT 20'
+                    f'GROUP BY {group_col_sql} ORDER BY "Total_{n1}" DESC LIMIT 20'
+                )
+            elif t2_nums:
+                n2 = t2_nums[0]
+                sql = (
+                    f'SELECT {group_col_sql}, COUNT(*) AS "Matched_Rows", '
+                    f'ROUND(SUM(b."{n2}"), 2) AS "Total_{n2}" '
+                    f'FROM "{t1}" a JOIN "{t2}" b ON a."{c1}" = b."{c2}" '
+                    f'GROUP BY {group_col_sql} ORDER BY "Total_{n2}" DESC LIMIT 20'
                 )
             else:
-                sql = f'SELECT a.*, b.* FROM "{t1}" a JOIN "{t2}" b ON a."{c1}" = b."{c2}" LIMIT 25'
+                sql = (
+                    f'SELECT {group_col_sql}, COUNT(*) AS "Matched_Rows" '
+                    f'FROM "{t1}" a JOIN "{t2}" b ON a."{c1}" = b."{c2}" '
+                    f'GROUP BY {group_col_sql} ORDER BY "Matched_Rows" DESC LIMIT 20'
+                )
             try:
                 records, cols = dataset_manager.execute_query(sql)
                 chart_spec = None

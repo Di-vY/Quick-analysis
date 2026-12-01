@@ -5,12 +5,11 @@ import dynamic from 'next/dynamic';
 import { BarChart2, TrendingUp, PieChart, Activity } from 'lucide-react';
 import { ChartSpec } from '@/types';
 
-// Dynamically import Plotly to prevent SSR hydration errors
 const Plot = dynamic(() => import('react-plotly.js'), {
   ssr: false,
   loading: () => (
-    <div className="w-full h-72 flex items-center justify-center bg-slate-100 dark:bg-slate-900/50 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-400 text-xs animate-pulse">
-      Loading interactive visualization...
+    <div className="w-full h-72 flex items-center justify-center text-xs opacity-50">
+      Rendering chart...
     </div>
   ),
 });
@@ -21,6 +20,17 @@ interface DataChartProps {
 }
 
 type SupportedChartType = 'bar' | 'line' | 'pie' | 'scatter';
+
+const EDITORIAL_PALETTE = [
+  '#1D4ED8',
+  '#475569',
+  '#15803D',
+  '#C2410C',
+  '#B45309',
+  '#0F766E',
+  '#334155',
+  '#64748B',
+];
 
 export const DataChart: React.FC<DataChartProps> = ({ chart, theme = 'light' }) => {
   const { chart_type, title, x_column, y_column, data } = chart;
@@ -36,12 +46,6 @@ export const DataChart: React.FC<DataChartProps> = ({ chart, theme = 'light' }) 
       : 'bar';
 
   const [activeChartType, setActiveChartType] = useState<SupportedChartType>(initialType);
-  const [selectedX, setSelectedX] = useState<string>(
-    x_column || availableColumns[0] || ''
-  );
-  const [selectedY, setSelectedY] = useState<string>(
-    y_column || availableColumns[1] || availableColumns[0] || ''
-  );
 
   useEffect(() => {
     setActiveChartType(
@@ -49,9 +53,12 @@ export const DataChart: React.FC<DataChartProps> = ({ chart, theme = 'light' }) 
         ? chart_type
         : 'bar'
     );
-    if (x_column) setSelectedX(x_column);
-    if (y_column) setSelectedY(y_column);
-  }, [chart_type, x_column, y_column]);
+  }, [chart_type]);
+
+  const selectedX = x_column || availableColumns[0] || '';
+  const selectedY = y_column || availableColumns[1] || availableColumns[0] || '';
+  const isLight = theme === 'light';
+  const primarySeriesColor = isLight ? '#1D4ED8' : '#3B82F6';
 
   const plotData = useMemo(() => {
     if (!data || data.length === 0 || !selectedX) return null;
@@ -68,18 +75,10 @@ export const DataChart: React.FC<DataChartProps> = ({ chart, theme = 'light' }) 
             values: yVals,
             hoverinfo: 'label+percent+value',
             textinfo: 'label+percent',
-            hole: 0.38,
+            hole: 0.42,
             marker: {
-              colors: [
-                '#2563eb',
-                '#10b981',
-                '#f59e0b',
-                '#8b5cf6',
-                '#ec4899',
-                '#06b6d4',
-                '#14b8a6',
-                '#f97316',
-              ],
+              colors: EDITORIAL_PALETTE,
+              line: { color: isLight ? '#ffffff' : '#16181B', width: 1.5 },
             },
           },
         ];
@@ -91,8 +90,8 @@ export const DataChart: React.FC<DataChartProps> = ({ chart, theme = 'light' }) 
             mode: 'lines+markers' as const,
             x: xVals,
             y: yVals,
-            line: { color: '#2563eb', width: 3 },
-            marker: { color: '#1d4ed8', size: 7 },
+            line: { color: primarySeriesColor, width: 2.5 },
+            marker: { color: primarySeriesColor, size: 6 },
             hoverinfo: 'x+y' as const,
           },
         ];
@@ -105,10 +104,10 @@ export const DataChart: React.FC<DataChartProps> = ({ chart, theme = 'light' }) 
             x: xVals,
             y: yVals,
             marker: {
-              color: '#8b5cf6',
-              size: 11,
+              color: primarySeriesColor,
+              size: 9,
               opacity: 0.85,
-              line: { color: '#6d28d9', width: 1 },
+              line: { color: isLight ? '#ffffff' : '#16181B', width: 1 },
             },
           },
         ];
@@ -121,18 +120,15 @@ export const DataChart: React.FC<DataChartProps> = ({ chart, theme = 'light' }) 
             x: xVals,
             y: yVals,
             marker: {
-              color: '#2563eb',
-              opacity: 0.9,
-              line: { color: '#1d4ed8', width: 1 },
+              color: primarySeriesColor,
+              opacity: 0.92,
             },
           },
         ];
     }
-  }, [activeChartType, data, selectedX, selectedY]);
+  }, [activeChartType, data, selectedX, selectedY, isLight, primarySeriesColor]);
 
   if (!plotData) return null;
-
-  const isLight = theme === 'light';
 
   const chartTypes: { id: SupportedChartType; label: string; icon: any }[] = [
     { id: 'bar', label: 'Bar', icon: BarChart2 },
@@ -143,31 +139,28 @@ export const DataChart: React.FC<DataChartProps> = ({ chart, theme = 'light' }) 
 
   return (
     <div
-      className={`w-full my-4 p-4 rounded-xl border shadow-sm overflow-hidden transition-colors ${
+      className={`w-full my-5 rounded-xl border overflow-hidden transition-colors ${
         isLight
-          ? 'bg-slate-50/80 border-slate-200/90'
-          : 'bg-slate-900/90 border-slate-800'
+          ? 'bg-white border-[#E6E5E0]'
+          : 'bg-[#16181B] border-[#26292E]'
       }`}
     >
-      {/* Top Toolbar: Title + On-the-Fly Chart Type Switcher */}
-      <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-        <div className="flex items-center gap-2">
-          <span className="w-2 h-2 rounded-full bg-blue-600 inline-block"></span>
-          <h4
-            className={`text-xs font-bold ${
-              isLight ? 'text-slate-800' : 'text-slate-200'
-            }`}
-          >
-            {title || `${selectedY} by ${selectedX}`}
-          </h4>
-        </div>
+      <div
+        className={`px-4 py-3 border-b flex flex-wrap items-center justify-between gap-2 ${
+          isLight ? 'border-[#EFEEE9]' : 'border-[#22252A]'
+        }`}
+      >
+        <h4
+          className={`text-[13px] font-semibold tracking-tight ${
+            isLight ? 'text-[#161614]' : 'text-[#F2F2EF]'
+          }`}
+        >
+          {title || `${selectedY} by ${selectedX}`}
+        </h4>
 
-        {/* Chart Type Segmented Control */}
         <div
-          className={`flex items-center gap-1 p-1 rounded-lg border ${
-            isLight
-              ? 'bg-white border-slate-200'
-              : 'bg-slate-950 border-slate-800'
+          className={`inline-flex items-center p-0.5 rounded-lg border ${
+            isLight ? 'bg-[#F3F2EE] border-[#E6E5E0]' : 'bg-[#121417] border-[#26292E]'
           }`}
         >
           {chartTypes.map((ct) => {
@@ -178,14 +171,16 @@ export const DataChart: React.FC<DataChartProps> = ({ chart, theme = 'light' }) 
                 key={ct.id}
                 type="button"
                 onClick={() => setActiveChartType(ct.id)}
-                className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium transition ${
+                className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium transition-colors ${
                   active
-                    ? 'bg-blue-600 text-white shadow-xs'
+                    ? isLight
+                      ? 'bg-white text-[#161614] border border-[#E6E5E0]'
+                      : 'bg-[#22252A] text-[#F2F2EF]'
                     : isLight
-                    ? 'text-slate-600 hover:bg-slate-100'
-                    : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+                    ? 'text-[#6E6D68] hover:text-[#161614]'
+                    : 'text-[#8E9299] hover:text-[#F2F2EF]'
                 }`}
-                title={`Switch to ${ct.label} Chart`}
+                title={`View as ${ct.label}`}
               >
                 <Icon className="w-3 h-3" />
                 <span>{ct.label}</span>
@@ -195,78 +190,34 @@ export const DataChart: React.FC<DataChartProps> = ({ chart, theme = 'light' }) 
         </div>
       </div>
 
-      {/* Optional Axis Switcher if query returned 3+ columns */}
-      {availableColumns.length > 2 && (
-        <div className="flex flex-wrap items-center gap-3 mb-2 text-[11px]">
-          <div className="flex items-center gap-1.5">
-            <span className="text-slate-400 font-medium">X-Axis:</span>
-            <select
-              value={selectedX}
-              onChange={(e) => setSelectedX(e.target.value)}
-              className={`px-2 py-0.5 rounded border font-mono text-[11px] focus:outline-none focus:border-blue-500 ${
-                isLight
-                  ? 'bg-white border-slate-200 text-slate-700'
-                  : 'bg-slate-950 border-slate-800 text-slate-300'
-              }`}
-            >
-              {availableColumns.map((col) => (
-                <option key={col} value={col}>
-                  {col}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="flex items-center gap-1.5">
-            <span className="text-slate-400 font-medium">Y-Axis:</span>
-            <select
-              value={selectedY}
-              onChange={(e) => setSelectedY(e.target.value)}
-              className={`px-2 py-0.5 rounded border font-mono text-[11px] focus:outline-none focus:border-blue-500 ${
-                isLight
-                  ? 'bg-white border-slate-200 text-slate-700'
-                  : 'bg-slate-950 border-slate-800 text-slate-300'
-              }`}
-            >
-              {availableColumns.map((col) => (
-                <option key={col} value={col}>
-                  {col}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
-      )}
-
-      {/* Plotly Canvas */}
-      <div className="w-full min-h-[320px]">
+      <div className="p-3 w-full min-h-[300px]">
         <Plot
           data={plotData as any}
           layout={{
             autosize: true,
-            margin: { l: 50, r: 25, t: 25, b: 60 },
+            margin: { l: 52, r: 20, t: 16, b: 56 },
             paper_bgcolor: 'transparent',
             plot_bgcolor: 'transparent',
             font: {
-              family: 'inherit',
-              color: isLight ? '#475569' : '#94a3b8',
+              family: '-apple-system, BlinkMacSystemFont, Inter, Segoe UI, sans-serif',
+              color: isLight ? '#5C5B57' : '#A0A3A9',
               size: 11,
             },
             xaxis: {
-              gridcolor: isLight ? '#e2e8f0' : '#1e293b',
+              gridcolor: isLight ? '#EFEEE9' : '#22252A',
               tickangle: -20,
-              zerolinecolor: isLight ? '#cbd5e1' : '#334155',
+              zerolinecolor: isLight ? '#E6E5E0' : '#2C3038',
             },
             yaxis: {
-              gridcolor: isLight ? '#e2e8f0' : '#1e293b',
-              zerolinecolor: isLight ? '#cbd5e1' : '#334155',
+              gridcolor: isLight ? '#EFEEE9' : '#22252A',
+              zerolinecolor: isLight ? '#E6E5E0' : '#2C3038',
             },
           }}
           useResizeHandler={true}
-          style={{ width: '100%', height: '320px' }}
+          style={{ width: '100%', height: '300px' }}
           config={{
             responsive: true,
-            displayModeBar: true,
+            displayModeBar: 'hover',
             displaylogo: false,
             modeBarButtonsToRemove: ['lasso2d', 'select2d'],
           }}

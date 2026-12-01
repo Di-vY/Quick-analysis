@@ -38,7 +38,7 @@ class Settings(BaseSettings):
 
     # --- Upload limits ---
     MAX_UPLOAD_MB: int = 50
-    MAX_TABLES: int = 10
+    MAX_TABLES: int = 25
 
     # --- DuckDB resource limits ---
     DUCKDB_MEMORY_LIMIT: str = "1GB"
@@ -48,7 +48,7 @@ class Settings(BaseSettings):
 
     # --- Rate limits (requests per minute per client IP) ---
     RATE_LIMIT_CHAT_PER_MIN: int = 20
-    RATE_LIMIT_UPLOAD_PER_MIN: int = 10
+    RATE_LIMIT_UPLOAD_PER_MIN: int = 60
     RATE_LIMIT_SQL_PER_MIN: int = 60
     RATE_LIMIT_DEFAULT_PER_MIN: int = 120
 

@@ -1,12 +1,20 @@
 import re
 import uuid
 from pathlib import Path
-from fastapi import APIRouter, Depends, UploadFile, File, HTTPException
+from fastapi import APIRouter, Depends, UploadFile, File, HTTPException, Query
 from app.config import UPLOAD_DIR, settings
 from app.core.db import dataset_manager
 from app.core.llm import analyst_engine
 from app.core.security import UnsafeQueryError, require_access_key
-from app.models.schemas import ChatRequest, ChatResponse, DatasetSummary, SqlQueryRequest
+from app.models.schemas import (
+    ChatRequest,
+    ChatResponse,
+    DatasetSummary,
+    RelationshipItem,
+    RelationshipUpdateRequest,
+    RelationshipUpsertRequest,
+    SqlQueryRequest,
+)
 
 router = APIRouter(dependencies=[Depends(require_access_key)])
 
@@ -34,7 +42,6 @@ async def upload_dataset(file: UploadFile = File(...)):
         )
 
     max_bytes = settings.MAX_UPLOAD_MB * 1024 * 1024
-    # Server-generated name: never trust the client filename for the storage path.
     save_path = UPLOAD_DIR / f"{uuid.uuid4().hex}{ext}"
     total = 0
 
@@ -71,18 +78,31 @@ async def upload_dataset(file: UploadFile = File(...)):
             detail="Failed to parse the dataset. Check that the file is a valid CSV, Excel, or Parquet file.",
         )
     finally:
-        # Data now lives in DuckDB memory; remove the raw file from disk.
         save_path.unlink(missing_ok=True)
 
 
 @router.get("/dataset/current", response_model=DatasetSummary)
 async def get_current_dataset():
-    """Returns the current loaded dataset schema and preview."""
+    """Returns the current loaded dataset schema, preview, loaded tables, and relationships."""
     if not dataset_manager.active_dataset_id:
         raise HTTPException(status_code=404, detail="No dataset has been uploaded yet.")
     summary = dataset_manager.get_summary()
     summary.suggested_questions = analyst_engine.generate_starter_questions(summary)
     return summary
+
+
+@router.get("/tables/{table_name}/preview", response_model=DatasetSummary)
+async def preview_table(
+    table_name: str,
+    limit: int = Query(default=100, ge=1, le=200),
+):
+    """Returns schema and up to `limit` preview rows for any loaded DuckDB table."""
+    try:
+        summary = dataset_manager.get_table_preview(table_name, limit=limit)
+        summary.suggested_questions = analyst_engine.generate_starter_questions(summary)
+        return summary
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
 
 
 @router.post("/tables/{table_name}/activate", response_model=DatasetSummary)
@@ -106,6 +126,89 @@ async def delete_table(table_name: str):
         return {"active_dataset": summary}
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
+
+
+@router.get("/relationships", response_model=list[RelationshipItem])
+async def list_relationships():
+    """Lists all confirmed and suggested table relationships."""
+    return dataset_manager.get_relationships()
+
+
+@router.post("/relationships", response_model=DatasetSummary)
+async def create_relationship(req: RelationshipUpsertRequest):
+    """Creates or updates a user-defined relationship between two loaded tables."""
+    if not dataset_manager.active_dataset_id:
+        raise HTTPException(status_code=400, detail="No dataset loaded.")
+    try:
+        dataset_manager.upsert_relationship(
+            left_table=req.left_table,
+            left_col=req.left_col,
+            right_table=req.right_table,
+            right_col=req.right_col,
+            join_type=req.join_type,
+            status=req.status,
+            match_kind="manual",
+        )
+        summary = dataset_manager.get_summary()
+        summary.suggested_questions = analyst_engine.generate_starter_questions(summary)
+        return summary
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.patch("/relationships/{rel_id}", response_model=DatasetSummary)
+async def update_relationship(rel_id: str, req: RelationshipUpdateRequest):
+    """Edits columns, join type, or confirms/unconfirms an existing relationship."""
+    if not dataset_manager.active_dataset_id:
+        raise HTTPException(status_code=400, detail="No dataset loaded.")
+    try:
+        dataset_manager.update_relationship(
+            rel_id=rel_id,
+            left_table=req.left_table,
+            left_col=req.left_col,
+            right_table=req.right_table,
+            right_col=req.right_col,
+            join_type=req.join_type,
+            status=req.status,
+        )
+        summary = dataset_manager.get_summary()
+        summary.suggested_questions = analyst_engine.generate_starter_questions(summary)
+        return summary
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.delete("/relationships/{rel_id}", response_model=DatasetSummary)
+async def delete_relationship(rel_id: str):
+    """Deletes/dismisses a relationship so it will not be auto-suggested again."""
+    if not dataset_manager.active_dataset_id:
+        raise HTTPException(status_code=400, detail="No dataset loaded.")
+    try:
+        dataset_manager.delete_relationship(rel_id)
+        summary = dataset_manager.get_summary()
+        summary.suggested_questions = analyst_engine.generate_starter_questions(summary)
+        return summary
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+@router.post("/relationships/ai-scan")
+async def ai_scan_relationships():
+    """Asks Gemini to suggest semantic column relationships (including different column names) without auto-joining."""
+    if not dataset_manager.active_dataset_id:
+        raise HTTPException(status_code=400, detail="No dataset loaded.")
+    if len(dataset_manager.tables) < 2:
+        raise HTTPException(status_code=400, detail="Load at least 2 tables to scan for relationships.")
+    try:
+        candidates = analyst_engine.discover_ai_relationships()
+        added_count = dataset_manager.merge_ai_suggested_relationships(candidates)
+        summary = dataset_manager.get_summary()
+        summary.suggested_questions = analyst_engine.generate_starter_questions(summary)
+        return {"added_count": added_count, "dataset": summary}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=503, detail=f"AI relationship scan unavailable: {str(e)}")
 
 
 @router.post("/chat", response_model=ChatResponse)

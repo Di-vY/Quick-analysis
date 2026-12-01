@@ -1,119 +1,144 @@
 'use client';
 
-import React from 'react';
-import { Sparkles, Upload, FileSpreadsheet, MessageSquare, Code, BarChart2 } from 'lucide-react';
+import React, { useState } from 'react';
+import { Upload, ArrowUpRight, Loader2 } from 'lucide-react';
 
 interface WelcomeCardProps {
   onLoadSample: () => void;
+  onLoadMultiTableSample?: () => void;
   onUploadClick: () => void;
+  onFilesDropped?: (files: File[]) => void;
   isUploading: boolean;
   theme: 'light' | 'dark';
 }
 
 export const WelcomeCard: React.FC<WelcomeCardProps> = ({
   onLoadSample,
+  onLoadMultiTableSample,
   onUploadClick,
+  onFilesDropped,
   isUploading,
   theme,
 }) => {
-  return (
-    <div
-      className={`max-w-2xl w-full mx-auto my-auto rounded-2xl p-8 border shadow-xl text-center space-y-6 transition-all duration-300 ${
-        theme === 'light'
-          ? 'bg-white border-slate-200/80 shadow-slate-200/60'
-          : 'bg-[#0b142c] border-slate-800 shadow-black/40'
-      }`}
-    >
-      {/* Icon Badge */}
-      <div
-        className={`w-16 h-16 mx-auto rounded-2xl flex items-center justify-center shadow-sm ${
-          theme === 'light'
-            ? 'bg-blue-50 text-blue-600 border border-blue-100'
-            : 'bg-blue-600/15 text-blue-400 border border-blue-500/20'
-        }`}
-      >
-        <FileSpreadsheet className="w-8 h-8" />
-      </div>
+  const isLight = theme === 'light';
+  const [isDragging, setIsDragging] = useState(false);
 
-      {/* Headline & Description */}
-      <div className="space-y-2 max-w-lg mx-auto">
-        <h3
-          className={`text-xl font-bold tracking-tight ${
-            theme === 'light' ? 'text-slate-900' : 'text-white'
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    setIsDragging(false);
+    if (isUploading) return;
+    const files = Array.from(e.dataTransfer.files || []);
+    if (files.length > 0 && onFilesDropped) {
+      onFilesDropped(files);
+    }
+  };
+
+  return (
+    <div className="max-w-2xl w-full mx-auto pt-12 pb-16 px-2 space-y-8">
+      {/* Editorial Headline — Direct, Human, Zero Marketing Fluff */}
+      <div className="space-y-3">
+        <h2
+          className={`text-[28px] leading-[1.2] font-semibold tracking-tight ${
+            isLight ? 'text-[#161614]' : 'text-[#F2F2EF]'
           }`}
         >
-          Upload Your Dataset to Begin
-        </h3>
+          Ask your data why, not just what.
+        </h2>
         <p
-          className={`text-xs leading-relaxed ${
-            theme === 'light' ? 'text-slate-500' : 'text-slate-400'
+          className={`text-[15px] leading-relaxed max-w-xl ${
+            isLight ? 'text-[#5C5B57]' : 'text-[#A0A3A9]'
           }`}
         >
-          Upload any CSV or Excel file to ask questions, view insights, and
-          generate charts. Or try the bundled sample data to see how it works instantly.
+          Upload one or more CSV, Excel, or Parquet files. Quick Analysis profiles anomalies right away,
+          plans multi-step DuckDB queries, and writes grounded answers backed by exact numbers.
         </p>
       </div>
 
-      {/* Action Buttons */}
-      <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-1">
-        <button
-          onClick={onLoadSample}
-          disabled={isUploading}
-          className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold shadow-md shadow-blue-600/25 transition-all flex items-center justify-center gap-2"
-        >
-          <Sparkles className="w-4 h-4" />
-          <span>Load Sample Sales Data</span>
-        </button>
-
-        <button
-          onClick={onUploadClick}
-          disabled={isUploading}
-          className={`w-full sm:w-auto px-6 py-2.5 rounded-xl border text-xs font-semibold transition-all flex items-center justify-center gap-2 ${
-            theme === 'light'
-              ? 'bg-white hover:bg-slate-50 border-slate-300 text-slate-700 shadow-sm'
-              : 'bg-slate-800/80 hover:bg-slate-800 border-slate-700 text-slate-200'
-          }`}
-        >
-          <Upload className="w-4 h-4" />
-          <span>Choose CSV / Excel File</span>
-        </button>
-      </div>
-
-      {/* 3 Feature Highlights (matching bottom row of screenshot) */}
+      {/* Tactile Upload Surface */}
       <div
-        className={`grid grid-cols-1 md:grid-cols-3 gap-4 pt-6 border-t ${
-          theme === 'light' ? 'border-slate-100 text-slate-600' : 'border-slate-800/80 text-slate-300'
+        onDragOver={(e) => {
+          e.preventDefault();
+          setIsDragging(true);
+        }}
+        onDragLeave={() => setIsDragging(false)}
+        onDrop={handleDrop}
+        onClick={() => !isUploading && onUploadClick()}
+        role="button"
+        tabIndex={0}
+        onKeyDown={(e) => {
+          if ((e.key === 'Enter' || e.key === ' ') && !isUploading) onUploadClick();
+        }}
+        className={`rounded-xl border border-dashed p-8 transition-colors cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+          isDragging
+            ? isLight
+              ? 'border-[#1D4ED8] bg-[#EFF6FF]/60'
+              : 'border-[#3B82F6] bg-[#1D4ED8]/10'
+            : isLight
+            ? 'border-[#D5D3CC] bg-white hover:border-[#161614]/40'
+            : 'border-[#2E323A] bg-[#16181B] hover:border-[#4B505C]'
         }`}
       >
-        <div className="flex items-center gap-3 text-left">
-          <div className="p-2 rounded-lg bg-blue-500/10 text-blue-500 flex-shrink-0">
-            <MessageSquare className="w-4 h-4" />
+        <div className="space-y-1">
+          <div
+            className={`text-[14px] font-medium flex items-center gap-2 ${
+              isLight ? 'text-[#161614]' : 'text-[#F2F2EF]'
+            }`}
+          >
+            {isUploading ? (
+              <Loader2 className="w-4 h-4 animate-spin text-[#1D4ED8]" />
+            ) : (
+              <Upload className="w-4 h-4 opacity-75" />
+            )}
+            <span>{isUploading ? 'Ingesting and profiling tables...' : 'Drop files here or click to browse'}</span>
           </div>
-          <div>
-            <h4 className="text-xs font-semibold">Ask Questions</h4>
-            <p className="text-[11px] text-slate-400">Get insights in plain English</p>
-          </div>
+          <p className={`text-[12px] ${isLight ? 'text-[#8A8882]' : 'text-[#6B6F76]'}`}>
+            Supports .csv, .xlsx, .xls, and .parquet · Up to 25 tables per workspace (50 MB each)
+          </p>
         </div>
 
-        <div className="flex items-center gap-3 text-left">
-          <div className="p-2 rounded-lg bg-indigo-500/10 text-indigo-500 flex-shrink-0">
-            <Code className="w-4 h-4" />
-          </div>
-          <div>
-            <h4 className="text-xs font-semibold">Use SQL</h4>
-            <p className="text-[11px] text-slate-400">Explore and analyze with SQL</p>
-          </div>
-        </div>
+        <span
+          className={`inline-flex items-center justify-center px-4 py-2 rounded-lg text-[13px] font-medium flex-shrink-0 ${
+            isLight
+              ? 'bg-[#161614] text-[#FAFAF8]'
+              : 'bg-[#F2F2EF] text-[#0E0F11]'
+          }`}
+        >
+          Select files
+        </span>
+      </div>
 
-        <div className="flex items-center gap-3 text-left">
-          <div className="p-2 rounded-lg bg-emerald-500/10 text-emerald-500 flex-shrink-0">
-            <BarChart2 className="w-4 h-4" />
-          </div>
-          <div>
-            <h4 className="text-xs font-semibold">View Results</h4>
-            <p className="text-[11px] text-slate-400">See tables, summaries & charts</p>
-          </div>
-        </div>
+      {/* Quiet Sample Starting Points */}
+      <div
+        className={`pt-4 border-t flex flex-wrap items-center gap-x-6 gap-y-2 text-[13px] ${
+          isLight ? 'border-[#E6E5E0] text-[#5C5B57]' : 'border-[#22252A] text-[#A0A3A9]'
+        }`}
+      >
+        <span className={isLight ? 'text-[#8A8882]' : 'text-[#6B6F76]'}>Or start with sample data:</span>
+        <button
+          type="button"
+          onClick={onLoadSample}
+          disabled={isUploading}
+          className={`inline-flex items-center gap-1 font-medium hover:underline underline-offset-4 disabled:opacity-50 ${
+            isLight ? 'text-[#161614]' : 'text-[#F2F2EF]'
+          }`}
+        >
+          <span>Retail sales (1 table)</span>
+          <ArrowUpRight className="w-3.5 h-3.5 opacity-60" />
+        </button>
+
+        {onLoadMultiTableSample && (
+          <button
+            type="button"
+            onClick={onLoadMultiTableSample}
+            disabled={isUploading}
+            className={`inline-flex items-center gap-1 font-medium hover:underline underline-offset-4 disabled:opacity-50 ${
+              isLight ? 'text-[#1D4ED8]' : 'text-[#60A5FA]'
+            }`}
+          >
+            <span>Sales + Regional targets (2-table join)</span>
+            <ArrowUpRight className="w-3.5 h-3.5 opacity-70" />
+          </button>
+        )}
       </div>
     </div>
   );

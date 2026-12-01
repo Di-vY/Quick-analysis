@@ -37,6 +37,18 @@ export async function getCurrentDataset(): Promise<DatasetSummary> {
   return res.json();
 }
 
+export async function getTablePreview(tableName: string, limit = 100): Promise<DatasetSummary> {
+  const res = await fetch(
+    `${API_BASE_URL}/api/tables/${encodeURIComponent(tableName)}/preview?limit=${limit}`,
+    { headers: getAuthHeaders() }
+  );
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}));
+    throw new Error(errorData.detail || `Failed to preview table ${tableName}`);
+  }
+  return res.json();
+}
+
 export async function activateTable(tableName: string): Promise<DatasetSummary> {
   const res = await fetch(`${API_BASE_URL}/api/tables/${encodeURIComponent(tableName)}/activate`, {
     method: 'POST',
@@ -60,6 +72,79 @@ export async function deleteTable(tableName: string): Promise<DatasetSummary | n
   }
   const data = await res.json();
   return data.active_dataset || null;
+}
+
+export async function createRelationship(payload: {
+  left_table: string;
+  left_col: string;
+  right_table: string;
+  right_col: string;
+  join_type?: string;
+  status?: string;
+}): Promise<DatasetSummary> {
+  const res = await fetch(`${API_BASE_URL}/api/relationships`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...getAuthHeaders(),
+    },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}));
+    throw new Error(errorData.detail || 'Failed to create relationship');
+  }
+  return res.json();
+}
+
+export async function updateRelationship(
+  relId: string,
+  payload: {
+    left_table?: string;
+    left_col?: string;
+    right_table?: string;
+    right_col?: string;
+    join_type?: string;
+    status?: string;
+  }
+): Promise<DatasetSummary> {
+  const res = await fetch(`${API_BASE_URL}/api/relationships/${encodeURIComponent(relId)}`, {
+    method: 'PATCH',
+    headers: {
+      'Content-Type': 'application/json',
+      ...getAuthHeaders(),
+    },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}));
+    throw new Error(errorData.detail || 'Failed to update relationship');
+  }
+  return res.json();
+}
+
+export async function deleteRelationship(relId: string): Promise<DatasetSummary> {
+  const res = await fetch(`${API_BASE_URL}/api/relationships/${encodeURIComponent(relId)}`, {
+    method: 'DELETE',
+    headers: getAuthHeaders(),
+  });
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}));
+    throw new Error(errorData.detail || 'Failed to delete relationship');
+  }
+  return res.json();
+}
+
+export async function aiScanRelationships(): Promise<{ added_count: number; dataset: DatasetSummary }> {
+  const res = await fetch(`${API_BASE_URL}/api/relationships/ai-scan`, {
+    method: 'POST',
+    headers: getAuthHeaders(),
+  });
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}));
+    throw new Error(errorData.detail || 'AI relationship scan failed');
+  }
+  return res.json();
 }
 
 export async function sendChatMessage(
@@ -88,11 +173,32 @@ export async function sendChatMessage(
   return res.json();
 }
 
-export async function checkBackendHealth(): Promise<boolean> {
+export async function executeRawSql(
+  sql: string
+): Promise<{ columns: string[]; rows: Record<string, any>[]; count: number }> {
+  const res = await fetch(`${API_BASE_URL}/api/query/sql`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...getAuthHeaders(),
+    },
+    body: JSON.stringify({ sql }),
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.detail || 'SQL query execution failed');
+  }
+  return data;
+}
+
+export async function checkBackendHealth(): Promise<{ online: boolean; authRequired: boolean }> {
   try {
     const res = await fetch(`${API_BASE_URL}/api/health`, { cache: 'no-store' });
-    return res.ok;
+    if (!res.ok) return { online: false, authRequired: false };
+    const data = await res.json().catch(() => ({}));
+    return { online: true, authRequired: Boolean(data.auth_required) };
   } catch {
-    return false;
+    return { online: false, authRequired: false };
   }
 }
