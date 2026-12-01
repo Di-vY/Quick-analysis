@@ -270,7 +270,9 @@ Central,Noah Williams,600.00,6,Chicago`;
         prev.map((m) => {
           if (m.id !== msgId) return m;
           const updatedChart =
-            m.chart && res.rows.length > 0 && res.columns.length >= 2
+            res.rows.length < 2
+              ? undefined
+              : m.chart && res.columns.length >= 2
               ? {
                   ...m.chart,
                   x_column: res.columns[0],
@@ -489,6 +491,46 @@ Central,Noah Williams,600.00,6,Chicago`;
                             </div>
                           )}
 
+                          {/* Single-Value / Extrema Result Strip (no chart clutter) */}
+                          {!msg.chart && msg.query_result && msg.query_result.length === 1 && (
+                            <div
+                              className={`rounded-lg border px-4 py-3 ${
+                                isLight
+                                  ? 'bg-white border-[#E6E5E0]'
+                                  : 'bg-[#16181B] border-[#26292E]'
+                              }`}
+                            >
+                              <div className="flex flex-wrap items-baseline gap-x-8 gap-y-3">
+                                {Object.entries(msg.query_result[0]).map(([col, val]) => {
+                                  const displayVal =
+                                    val === null || val === undefined
+                                      ? '—'
+                                      : typeof val === 'number'
+                                      ? val.toLocaleString(undefined, { maximumFractionDigits: 4 })
+                                      : String(val);
+                                  return (
+                                    <div key={col} className="min-w-0">
+                                      <div
+                                        className={`text-[11px] font-medium tracking-wide ${
+                                          isLight ? 'text-[#6E6D68]' : 'text-[#8E9299]'
+                                        }`}
+                                      >
+                                        {col.replace(/_/g, ' ')}
+                                      </div>
+                                      <div
+                                        className={`mt-0.5 text-[18px] font-semibold tracking-tight tabular-nums ${
+                                          isLight ? 'text-[#161614]' : 'text-[#F2F2EF]'
+                                        }`}
+                                      >
+                                        {displayVal}
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
+
                           {/* Grounded Analytical Narrative */}
                           <div
                             className={`analyst-prose text-[14px] ${
@@ -535,7 +577,8 @@ Central,Noah Williams,600.00,6,Chicago`;
                                 {msg.query_result && msg.query_result.length > 0 && (
                                   <>
                                     <span className="tabular-nums opacity-75">
-                                      {msg.query_result.length.toLocaleString()} rows returned
+                                      {msg.query_result.length.toLocaleString()}{' '}
+                                      {msg.query_result.length === 1 ? 'row' : 'rows'} returned
                                     </span>
                                     <button
                                       type="button"

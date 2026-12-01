@@ -27,6 +27,8 @@ class Settings(BaseSettings):
         "http://127.0.0.1:3000",
         "http://localhost:3001",
         "http://127.0.0.1:3001",
+        "https://quickanalysis-divykamalpuria04-gmailcoms-projects.vercel.app",
+        "https://quickanalysis-git-main-divykamalpuria04-gmailcoms-projects.vercel.app",
         "https://racing-krypton-xyk3apu-divykamalpuria04-gmailcoms-projects.vercel.app",
         "https://racing-krypton-xyk3apu-pz3uvcpej.vercel.app",
     ]

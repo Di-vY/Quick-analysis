@@ -100,6 +100,47 @@ class LLMAnalystEngine:
             or low in {"id", "uuid", "guid", "url", "number", "year", "round", "index", "seq"}
         )
 
+    @staticmethod
+    def _is_single_value_intent(user_message: str) -> bool:
+        """Returns True when the user asks for a single scalar value or extreme rather than a chart/breakdown."""
+        q = (user_message or "").lower().strip()
+        if not q:
+            return False
+
+        # Explicit user preference for a single value / no visualization wins unconditionally
+        if re.search(
+            r"\b(single value|one value|exact value|just the value|no chart|no graph|without (?:a )?(?:chart|graph))\b",
+            q,
+        ):
+            return True
+
+        # Explicit visualization, time-series trend, top-N list, or multi-group comparison wants a chart
+        if re.search(
+            r"\b(chart|graph|plot|visual|visualize|trend|over time|time series|distribution|histogram|breakdown|compare|comparison|vs|versus|correlation|scatter|pie|bar|line|each|every|per|grouped)\b",
+            q,
+        ):
+            return False
+        if re.search(r"\b(top|bottom|first|last)\s+\d+\b", q):
+            return False
+
+        # "max/total X by <dimension>" implies a multi-group aggregation
+        has_group_by = bool(re.search(r"\bby\s+[a-z0-9_]+", q))
+        if has_group_by:
+            return False
+
+        # Singular extrema or overall scalar queries
+        if re.search(
+            r"\b(highest|maximum|max|peak|largest|biggest|greatest|lowest|minimum|min|smallest)\b",
+            q,
+        ):
+            return True
+        if re.search(r"\b(overall|grand total|total|average|avg|mean|median)\b", q) and not re.search(
+            r"\b(across|among)\b", q
+        ):
+            return True
+
+        return False
+
     def generate_starter_questions(self, summary: DatasetSummary) -> list[str]:
         """Generates 3 tailored starter questions instantaneously, excluding ID columns from summable metrics."""
         numeric_cols = [
@@ -368,9 +409,15 @@ class LLMAnalystEngine:
         primary_records = primary["records"]
         primary_cols = primary["col_names"]
 
+        single_value_intent = self._is_single_value_intent(user_message)
         chart_spec = None
         chart_type = chart_dict.get("chart_type", "none")
-        if chart_type and chart_type != "none" and len(primary_records) > 0:
+        if (
+            chart_type
+            and chart_type != "none"
+            and len(primary_records) >= 2
+            and not single_value_intent
+        ):
             x_col = chart_dict.get("x_column")
             y_col = chart_dict.get("y_column")
             title = chart_dict.get("title") or primary["title"]
@@ -533,7 +580,7 @@ class LLMAnalystEngine:
             except Exception:
                 pass
 
-        numeric_cols = [
+        all_numeric_cols = [
             c.name
             for c in summary.columns
             if any(
@@ -541,10 +588,17 @@ class LLMAnalystEngine:
                 for t in ["int", "double", "float", "decimal", "numeric", "real", "hugeint"]
             )
         ]
+        numeric_cols = [c for c in all_numeric_cols if not self._is_id_or_index_col(c)] or all_numeric_cols
         cat_cols = [
             c.name
             for c in summary.columns
             if any(t in c.data_type.lower() for t in ["varchar", "text", "str", "char"])
+        ]
+        date_cols = [
+            c.name
+            for c in summary.columns
+            if any(t in c.data_type.lower() for t in ["date", "time", "timestamp"])
+            or any(k in c.name.lower() for k in ["date", "time", "timestamp", "datetime"])
         ]
 
         # Match columns mentioned in user prompt
@@ -558,6 +612,10 @@ class LLMAnalystEngine:
                 matched_cats = [c for c in cat_cols if "cat" in c.lower()]
             elif "region" in q_lower:
                 matched_cats = [c for c in cat_cols if "region" in c.lower()]
+
+        matched_dates = [
+            c for c in date_cols if c.lower().replace("_", " ") in q_lower or c.lower() in q_lower
+        ]
 
         matched_nums = [
             c for c in numeric_cols if c.lower().replace("_", " ") in q_lower or c.lower() in q_lower
@@ -587,6 +645,82 @@ class LLMAnalystEngine:
         # Extract top N if requested
         top_match = re.search(r"top\s+(\d+)", q_lower)
         limit_val = int(top_match.group(1)) if top_match else 15
+        single_value_intent = self._is_single_value_intent(user_message)
+
+        # Dedicated single-value / extrema (MAX / MIN) handler — returns 1 crisp row with no chart
+        is_max = bool(re.search(r"\b(highest|maximum|max|peak|largest|biggest|greatest)\b", q_lower))
+        is_min = bool(re.search(r"\b(lowest|minimum|min|smallest)\b", q_lower))
+        if (is_max or is_min) and not top_match and single_value_intent and target_num:
+            agg_fn = "MIN" if (is_min and not is_max) else "MAX"
+            label_word = "lowest" if agg_fn == "MIN" else "highest"
+
+            asks_date_time = bool(
+                re.search(r"\b(date|time|when|timestamp|datetime|day|month|year)\b", q_lower)
+            )
+            context_col = None
+            if asks_date_time and (matched_dates or date_cols):
+                context_col = matched_dates[0] if matched_dates else date_cols[0]
+            elif matched_cats:
+                context_col = matched_cats[0]
+            elif date_cols:
+                context_col = date_cols[0]
+            elif target_cat and target_cat != target_num:
+                context_col = target_cat
+
+            if context_col:
+                sql = (
+                    f'WITH extrema AS (SELECT {agg_fn}("{target_num}") AS extreme_val '
+                    f'FROM data_table WHERE "{target_num}" IS NOT NULL) '
+                    f'SELECT d."{context_col}", d."{target_num}", '
+                    f'(SELECT COUNT(*) FROM data_table WHERE "{target_num}" = e.extreme_val) AS "Tied_Rows" '
+                    f'FROM data_table d CROSS JOIN extrema e '
+                    f'WHERE d."{target_num}" = e.extreme_val '
+                    f'ORDER BY d."{context_col}" ASC LIMIT 1'
+                )
+            else:
+                sql = (
+                    f'WITH extrema AS (SELECT {agg_fn}("{target_num}") AS extreme_val '
+                    f'FROM data_table WHERE "{target_num}" IS NOT NULL) '
+                    f'SELECT e.extreme_val AS "{target_num}", '
+                    f'(SELECT COUNT(*) FROM data_table WHERE "{target_num}" = e.extreme_val) AS "Tied_Rows" '
+                    f'FROM extrema e'
+                )
+
+            try:
+                records, _ = dataset_manager.execute_query(sql)
+                if records:
+                    row = records[0]
+                    val = row.get(target_num)
+                    val_str = f"{val:,}" if isinstance(val, (int, float)) else str(val)
+                    tied = int(row.get("Tied_Rows") or 1)
+                    ctx_val = row.get(context_col) if context_col else None
+                    if context_col and ctx_val is not None:
+                        if tied > 1:
+                            explanation = (
+                                f"The {label_word} **`{target_num}`** in **{summary.filename}** is **{val_str}**, "
+                                f"first recorded at **`{context_col}` = {ctx_val}** "
+                                f"(tied across **{tied:,}** rows with the exact same value)."
+                            )
+                        else:
+                            explanation = (
+                                f"The {label_word} **`{target_num}`** in **{summary.filename}** is **{val_str}**, "
+                                f"recorded at **`{context_col}` = {ctx_val}**."
+                            )
+                    else:
+                        explanation = (
+                            f"The {label_word} **`{target_num}`** in **{summary.filename}** is **{val_str}**"
+                            + (f" (shared across **{tied:,}** rows)." if tied > 1 else ".")
+                        )
+
+                    return ChatResponse(
+                        answer=explanation,
+                        sql_query=sql,
+                        query_result=records[:1],
+                        chart=None,
+                        suggestions=self.generate_starter_questions(summary),
+                    )
+            except Exception as exc:
+                logger.warning(f"Extrema fallback query failed ({exc}); falling back to standard aggregation.")
 
         if ("how many" in q_lower or "count" in q_lower or "unique" in q_lower) and target_cat:
             sql = (
@@ -627,7 +761,14 @@ class LLMAnalystEngine:
                 explanation = f"Executed DuckDB query across **{summary.filename}** ({len(records)} rows returned)."
 
             chart_spec = None
-            if records and y_col and target_cat in records[0] and y_col in records[0]:
+            if (
+                records
+                and len(records) >= 2
+                and not single_value_intent
+                and y_col
+                and target_cat in records[0]
+                and y_col in records[0]
+            ):
                 chart_spec = ChartSpec(
                     chart_type="bar",
                     title=chart_title,
